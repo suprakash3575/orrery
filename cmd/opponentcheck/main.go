@@ -77,6 +77,8 @@ type options struct {
 	testerSpec string
 	// checkDecode turns on the decode check (see decodecheck.go).
 	checkDecode bool
+	// checkMoveDecode turns on the move-decode check (see movecheck.go).
+	checkMoveDecode bool
 	// canonical holds the specs to print in canonical form (-canonical).
 	// When it is set, no other option is, and nothing is played.
 	canonical         []string
@@ -101,7 +103,11 @@ type runMeta struct {
 	TesterSpec string `json:"tester_spec,omitempty"`
 	// CheckDecode records that the decode check ran on every tested turn;
 	// left out when it didn't, so other runs' summaries are unchanged.
-	CheckDecode       bool    `json:"check_decode,omitempty"`
+	CheckDecode bool `json:"check_decode,omitempty"`
+	// CheckMoveDecode records that the move-decode check ran on every
+	// tested turn; left out when it didn't, so other runs' summaries are
+	// unchanged.
+	CheckMoveDecode   bool    `json:"check_move_decode,omitempty"`
 	SeedStart         int64   `json:"seed_start"`
 	Seeds             int     `json:"seeds"`
 	Opponent          string  `json:"opponent"`
@@ -153,6 +159,8 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	testerSpec := flags.String("tester-spec", "", "agent spec for the tested seat instead of the fixed testers; cannot be combined with -testers")
 	checkDecode := flags.Bool("check-decode", false, "fail any game in which the tester makes a launch the learner's decoder would not make the same way; "+
 		"needs a -tester-spec of heuristic-v2 with whole_garrison=1, learner_aim=1, no_aim_check=1 and no epsilon")
+	checkMoveDecode := flags.Bool("check-move-decode", false, "fail any game in which the tester makes a launch that, written as a text move, read back and decoded, "+
+		"does not come out the same; needs the -tester-spec "+agent.HeuristicV2Default)
 	seedStart := flags.Int64("seed-start", 1_000_000, "first scenario seed (the reusable validation range starts at 1000000)")
 	seeds := flags.Int("seeds", 25, "number of consecutive seeds; each is played from every seat")
 	probability := flags.Float64("launch-probability", defaultLaunchProbability, "diagnostic agents' chance to launch from each source each turn")
@@ -185,7 +193,7 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 		return options{}, fmt.Errorf("unexpected arguments: %v", flags.Args())
 	}
 	opts := options{
-		testerSpec: strings.TrimSpace(*testerSpec), checkDecode: *checkDecode,
+		testerSpec: strings.TrimSpace(*testerSpec), checkDecode: *checkDecode, checkMoveDecode: *checkMoveDecode,
 		seedStart: *seedStart, seeds: *seeds, launchProbability: *probability,
 		workers: *workers, opponent: *opponent, random: *random, out: *out,
 	}
@@ -300,6 +308,15 @@ func run(ctx context.Context, opts options, console io.Writer) (bool, error) {
 			return false, err
 		}
 	}
+	// No tester passes both checks: -check-decode needs the restricted
+	// settings, and -check-move-decode refuses any changed setting. So a run
+	// asking for both always stops at one of them, and needs no rule of its
+	// own.
+	if opts.checkMoveDecode {
+		if err := checkMoveDecodeAllowed(config.tester); err != nil {
+			return false, err
+		}
+	}
 	return runWith(ctx, opts, config, console)
 }
 
@@ -356,7 +373,7 @@ func runWith(ctx context.Context, opts options, config matchConfig, console io.W
 	complete := completed == len(jobs)
 	meta := runMeta{
 		Command: os.Args, Commit: buildCommit(), GoVersion: runtime.Version(),
-		Status: "complete", Testers: opts.testers, TesterSpec: opts.testerSpec, CheckDecode: opts.checkDecode, SeedStart: opts.seedStart, Seeds: opts.seeds,
+		Status: "complete", Testers: opts.testers, TesterSpec: opts.testerSpec, CheckDecode: opts.checkDecode, CheckMoveDecode: opts.checkMoveDecode, SeedStart: opts.seedStart, Seeds: opts.seeds,
 		Opponent: opts.opponent, Random: opts.random, LaunchProbability: opts.launchProbability,
 		Workers: opts.workers, Planned: len(jobs), Completed: completed,
 		ElapsedSeconds: time.Since(started).Seconds(),
