@@ -96,6 +96,11 @@ type TesterCounts struct {
 	// DecodeCheckedLaunches is how many launches passed the decode check:
 	// every launch of a completed game when -check-decode is on, else 0.
 	DecodeCheckedLaunches int `json:"decode_checked_launches"`
+	// MoveDecodeCheckedLaunches is how many launches passed the move-decode
+	// check: every launch of a completed game when -check-move-decode is on.
+	// It is left out of the JSON when 0, so runs without the check write
+	// exactly what they wrote before it existed.
+	MoveDecodeCheckedLaunches int `json:"move_decode_checked_launches,omitempty"`
 }
 
 // aimReporter is the part of agent.HeuristicV2Agent the counters read.
@@ -116,6 +121,10 @@ type matchConfig struct {
 	// checkDecode runs the decode check (see decodecheck.go) on every turn of
 	// the tested seat. run allows it only for a fully restricted tester.
 	checkDecode bool
+	// checkMoveDecode runs the move-decode check (see movecheck.go) on every
+	// turn of the tested seat. run allows it only for the standard
+	// heuristic-v2 tester.
+	checkMoveDecode bool
 	// newTester overrides how a tester's agent is built; tests use it to
 	// inject a failing agent. Nil uses buildTester.
 	newTester func(ctx context.Context, j job, live *game.Game) (agent.Agent, error)
@@ -160,14 +169,18 @@ func playGame(ctx context.Context, config matchConfig, j job) (record gameRecord
 	if err != nil {
 		return fail(0, nil, err)
 	}
-	// decodeChecked counts the tester's launches that passed the decode
-	// check. It is copied into the record only if the game completes.
-	decodeChecked := 0
+	// decodeChecked and moveDecodeChecked count the tester's launches that
+	// passed each check. They are copied into the record only if the game
+	// completes.
+	decodeChecked, moveDecodeChecked := 0, 0
+	// reporter is the tester, seen through the one method both checks
+	// read: LastChoices, which says which body each launch aimed at. It is
+	// nil when neither check is on.
 	var reporter choiceReporter
-	if config.checkDecode {
+	if config.checkDecode || config.checkMoveDecode {
 		var ok bool
 		if reporter, ok = agents[j.seat].(choiceReporter); !ok {
-			return fail(0, &j.seat, fmt.Errorf("decode check: tester %s does not report its choices", agents[j.seat].ID()))
+			return fail(0, &j.seat, fmt.Errorf("tester %s does not report its choices, so its launches can't be checked", agents[j.seat].ID()))
 		}
 	}
 
@@ -194,11 +207,17 @@ func playGame(ctx context.Context, config matchConfig, j job) (record gameRecord
 				record.Launches += len(decision.Actions)
 				// g has not advanced yet, so it is still the board the
 				// tester decided on, as the decoder needs.
-				if reporter != nil {
+				if config.checkDecode {
 					if err := checkDecode(g, frame, reporter.LastChoices(), decision.Actions); err != nil {
 						return fail(g.Turn, &seat, fmt.Errorf("decode check: %w", err))
 					}
 					decodeChecked += len(decision.Actions)
+				}
+				if config.checkMoveDecode {
+					if err := checkMoveDecode(g, seat, reporter.LastChoices(), decision.Actions); err != nil {
+						return fail(g.Turn, &seat, fmt.Errorf("move-decode check: %w", err))
+					}
+					moveDecodeChecked += len(decision.Actions)
 				}
 			}
 			actions = append(actions, decision.Actions...)
@@ -233,7 +252,7 @@ func playGame(ctx context.Context, config matchConfig, j job) (record gameRecord
 		record.TesterCounts = &TesterCounts{
 			AimAttempts: stats.AimAheadAttempts, AimFailures: stats.AimAheadFailed,
 			FallbackLaunches: stats.AimedStraight, RandomMoves: stats.RandomMoves,
-			DecodeCheckedLaunches: decodeChecked,
+			DecodeCheckedLaunches: decodeChecked, MoveDecodeCheckedLaunches: moveDecodeChecked,
 		}
 	}
 	return record

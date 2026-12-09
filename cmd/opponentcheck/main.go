@@ -295,7 +295,7 @@ func run(ctx context.Context, opts options, console io.Writer) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("-random: %w", err)
 	}
-	config := matchConfig{opponents: opponents, random: random, launchProbability: opts.launchProbability, checkDecode: opts.checkDecode}
+	config := matchConfig{opponents: opponents, random: random, launchProbability: opts.launchProbability, checkDecode: opts.checkDecode, checkMoveDecode: opts.checkMoveDecode}
 	if opts.testerSpec != "" {
 		if config.tester, err = agent.ParseFactory(opts.testerSpec); err != nil {
 			return false, fmt.Errorf("-tester-spec: %w", err)
