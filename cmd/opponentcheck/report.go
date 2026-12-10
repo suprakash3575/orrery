@@ -70,6 +70,10 @@ type CounterSummary struct {
 	// RandomMovesPerGame is RandomMoves over the games counted.
 	RandomMovesPerGame    float64 `json:"random_moves_per_game"`
 	DecodeCheckedLaunches int     `json:"decode_checked_launches"`
+	// MoveDecodeCheckedLaunches totals the launches that passed the
+	// move-decode check. It is left out of the JSON when 0, so runs without
+	// -check-move-decode write exactly what they wrote before it existed.
+	MoveDecodeCheckedLaunches int `json:"move_decode_checked_launches,omitempty"`
 }
 
 // rate is part / whole, or nil (undefined) when whole is 0.
@@ -97,6 +101,7 @@ func summarizeCounts(records []gameRecord) *CounterSummary {
 		c.FallbackLaunches += r.FallbackLaunches
 		c.RandomMoves += r.RandomMoves
 		c.DecodeCheckedLaunches += r.DecodeCheckedLaunches
+		c.MoveDecodeCheckedLaunches += r.MoveDecodeCheckedLaunches
 	}
 	if games == 0 {
 		return nil
@@ -335,6 +340,18 @@ func markdownSummary(meta runMeta, summaries []testerSummary, c calibration, dec
 	}
 	if meta.CheckDecode {
 		b.WriteString("Every tester launch was checked against the learner's decoder; a mismatch fails its game. ")
+	}
+	// The count goes in this sentence, not in a new column of the counts
+	// table below: a new column would change every heuristic-v2 run's
+	// summary, even with the check off.
+	if meta.CheckMoveDecode {
+		checked := 0
+		for _, s := range summaries {
+			if s.CounterSummary != nil {
+				checked += s.MoveDecodeCheckedLaunches
+			}
+		}
+		fmt.Fprintf(&b, "Every tester launch was written as a text move, read back and decoded; a mismatch fails its game. %d launches passed. ", checked)
 	}
 	against := fmt.Sprintf("three `%s` opponents", meta.Opponent)
 	if strings.Contains(meta.Opponent, "|") {
