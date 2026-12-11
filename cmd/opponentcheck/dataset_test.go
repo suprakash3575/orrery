@@ -286,6 +286,88 @@ func TestDatasetWriting(t *testing.T) {
 	})
 }
 
+// TestDatasetDeterministic checks the final file, examples.jsonl: its lines
+// are sorted, so the same run always gives the same file, and a run with a
+// failed game doesn't make one.
+func TestDatasetDeterministic(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("sorting", func(t *testing.T) {
+		// Seeds and turns must be compared as numbers: as text, 10 would
+		// come before 9.
+		want := []string{
+			`{"seed":9,"seat":0,"turn":9,"board":"a","move":"3>7 11"}`,
+			`{"seed":9,"seat":0,"turn":10,"board":"b","move":"hold"}`,
+			`{"seed":9,"seat":1,"turn":2,"board":"c","move":"hold"}`,
+			`{"seed":10,"seat":0,"turn":1,"board":"d","move":"hold"}`,
+		}
+		shuffled := []string{want[3], want[1], want[2], want[0]}
+		dir := t.TempDir()
+		partial, final := filepath.Join(dir, "partial"), filepath.Join(dir, "final")
+		if err := os.WriteFile(partial, []byte(strings.Join(shuffled, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		count, err := sortExamples(partial, final)
+		if err != nil || count != len(want) {
+			t.Fatalf("count = %d, err = %v; want %d lines", count, err, len(want))
+		}
+		got, err := os.ReadFile(final)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := strings.Join(want, "\n") + "\n"; string(got) != want {
+			t.Errorf("sorted lines:\n%s\nwant:\n%s", got, want)
+		}
+	})
+
+	t.Run("any number of workers", func(t *testing.T) {
+		files := map[int][]byte{}
+		for _, workers := range []int{1, 4} {
+			opts := testOptions(t, "run", workers)
+			opts.testers = []string{"idle"}
+			config := testConfig(t)
+			config.dataset, config.datasetTurns = true, 3
+			if complete, err := runWith(ctx, opts, config, io.Discard); err != nil || !complete {
+				t.Fatalf("%d workers: complete = %v, err = %v; want a complete run", workers, complete, err)
+			}
+			file, err := os.ReadFile(filepath.Join(opts.out, "examples.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			files[workers] = file
+		}
+		// Two empty files would match too, so check there is something.
+		if len(files[1]) == 0 || !bytes.Equal(files[1], files[4]) {
+			t.Errorf("examples.jsonl differs or is empty:\n1 worker:\n%s\n4 workers:\n%s", files[1], files[4])
+		}
+	})
+
+	t.Run("a failed game", func(t *testing.T) {
+		// Seat 2's game fails and the other three complete, so there are
+		// examples a final file could wrongly be made from.
+		opts := testOptions(t, "run", 4)
+		opts.testers = []string{"idle"}
+		config := testConfig(t)
+		config.dataset, config.datasetTurns = true, 3
+		config.newTester = func(ctx context.Context, j job, _ *game.Game) (agent.Agent, error) {
+			if j.seat == 2 {
+				return failOnTurn{turn: 3}, nil
+			}
+			return agent.IdleFactory{}.New(ctx, agent.AgentInit{PlayerID: j.seat})
+		}
+		if complete, err := runWith(ctx, opts, config, io.Discard); err != nil || complete {
+			t.Fatalf("complete = %v, err = %v; want an incomplete run and no error", complete, err)
+		}
+		partial, err := os.ReadFile(filepath.Join(opts.out, "examples.partial.jsonl"))
+		if err != nil || len(partial) == 0 {
+			t.Fatalf("partial file has %d bytes, err = %v; want some examples", len(partial), err)
+		}
+		if _, err := os.Stat(filepath.Join(opts.out, "examples.jsonl")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("looking for examples.jsonl: err = %v, want it not to exist", err)
+		}
+	})
+}
+
 // fullDisk is a file that can't be written to.
 type fullDisk struct{}
 

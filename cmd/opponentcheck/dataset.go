@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"slices"
 
 	"orrery/game"
 	"orrery/textplay"
@@ -160,4 +164,92 @@ func (d *datasetWriter) writeGame(r gameRecord) error {
 	}
 	_, err := d.w.Write(lines.Bytes())
 	return err
+}
+
+// sortExamples copies the example lines in partialPath to a new file,
+// finalPath, sorted by seed, then seat, then turn. It returns how many lines
+// it wrote.
+//
+// Games finish in a different order on every run, and the partial file has
+// them in that order. Sorting makes the final file the same every time.
+//
+// A big dataset has too many boards to hold in memory at once, so the stages
+// are:
+//
+//	read the partial file once, noting where each line starts
+//	  → sort those notes
+//	  → copy the lines one at a time, in the sorted order
+//
+// On any error the final file may be unfinished and must not be used.
+func sortExamples(partialPath, finalPath string) (int, error) {
+	partial, err := os.Open(partialPath)
+	if err != nil {
+		return 0, err
+	}
+	defer partial.Close()
+
+	// Stage 1: note where each line is. start and length are in bytes.
+	type place struct {
+		seed       int64
+		seat, turn int
+		start      int64
+		length     int
+	}
+	var places []place
+	var start int64
+	reader := bufio.NewReader(partial)
+	for {
+		line, err := reader.ReadBytes('\n')
+		if err == io.EOF && len(line) == 0 {
+			break
+		}
+		if err == io.EOF {
+			// There is text after the last line break: a line cut short.
+			err = io.ErrUnexpectedEOF
+		}
+		if err != nil {
+			return 0, fmt.Errorf("%s: line %d: %w", partialPath, len(places)+1, err)
+		}
+		var e exampleLine
+		if err := json.Unmarshal(line, &e); err != nil {
+			return 0, fmt.Errorf("%s: line %d: %w", partialPath, len(places)+1, err)
+		}
+		// places is the index: one note per line, saying which example the
+		// line holds and where to find it in the file.
+		places = append(places, place{seed: e.Seed, seat: e.Seat, turn: e.Turn, start: start, length: len(line)})
+		start += int64(len(line))
+	}
+
+	// Stage 2: sort the notes. cmp.Or returns the first result that isn't 0,
+	// so seats are compared only when the seeds are equal, and so on.
+	slices.SortFunc(places, func(a, b place) int {
+		return cmp.Or(cmp.Compare(a.seed, b.seed), cmp.Compare(a.seat, b.seat), cmp.Compare(a.turn, b.turn))
+	})
+
+	// Stage 3: copy the lines. A file that already exists is refused, so an
+	// earlier dataset is never overwritten.
+	final, err := os.OpenFile(finalPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return 0, err
+	}
+	defer final.Close()
+	writer := bufio.NewWriter(final)
+	for _, p := range places {
+		line := make([]byte, p.length)
+		if _, err := partial.ReadAt(line, p.start); err != nil {
+			return 0, err
+		}
+		if _, err := writer.Write(line); err != nil {
+			return 0, err
+		}
+	}
+	// The writer holds its last lines in memory until Flush, and a full disk
+	// may not show up until Close, so both can fail.
+	if err := writer.Flush(); err != nil {
+		return 0, err
+	}
+	if err := final.Close(); err != nil {
+		return 0, err
+	}
+	return len(places), nil
 }

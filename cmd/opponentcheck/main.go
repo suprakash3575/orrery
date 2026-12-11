@@ -359,8 +359,9 @@ func runWith(ctx context.Context, opts options, config matchConfig, console io.W
 	// called partial because games finish in a different order on every run,
 	// and the run may still fail.
 	var data *datasetWriter
+	var partial *os.File
 	if config.dataset {
-		partial, err := os.OpenFile(filepath.Join(opts.out, "examples.partial.jsonl"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		partial, err = os.OpenFile(filepath.Join(opts.out, "examples.partial.jsonl"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 		if err != nil {
 			return false, err
 		}
@@ -433,6 +434,23 @@ func runWith(ctx context.Context, opts options, config matchConfig, console io.W
 	}
 	if err := os.WriteFile(filepath.Join(opts.out, "summary.md"), []byte(markdownSummary(meta, summaries, calib, decision, notes)), 0o644); err != nil {
 		return false, err
+	}
+	// The final dataset is made only from a complete run: with games
+	// missing, it couldn't be rebuilt to match. It comes after the
+	// summaries, so a failure here doesn't lose them.
+	if data != nil && complete {
+		// Closing comes first, so that an error in the last write shows up
+		// before the file is read back.
+		if err := partial.Close(); err != nil {
+			return false, fmt.Errorf("finish dataset: %w", err)
+		}
+		written, err := sortExamples(partial.Name(), filepath.Join(opts.out, "examples.jsonl"))
+		if err != nil {
+			return false, fmt.Errorf("finish dataset: %w", err)
+		}
+		if written != data.picked {
+			return false, fmt.Errorf("finish dataset: the games handed over %d examples, but the file has %d", data.picked, written)
+		}
 	}
 	fmt.Fprintf(console, "opponentcheck: %s; verdict: %s\nresults: %s\n", meta.Status, decision, opts.out)
 	return complete, nil
