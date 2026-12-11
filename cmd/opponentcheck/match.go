@@ -76,8 +76,8 @@ type gameRecord struct {
 	forcedHolds int
 	// examples are the turns to save, in turn order: those pickTurns chose
 	// from the turns on which the tester could launch. They are set only
-	// for a completed game played with -dataset, and are unexported for the
-	// same reason as forcedHolds.
+	// for a completed game played with -dataset, until playAll has written
+	// them, and are unexported for the same reason as forcedHolds.
 	examples []turnExample
 
 	// TesterCounts holds the tester's aim and decode counts. It is set only

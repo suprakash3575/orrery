@@ -1,11 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"orrery/agent"
 	"orrery/game"
@@ -194,6 +202,96 @@ func TestDatasetTurnChoice(t *testing.T) {
 		})
 	}
 }
+
+// TestDatasetWriting checks how examples reach the file: the exact text of a
+// line, a short run's lines, and that a failed write stops the run.
+func TestDatasetWriting(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("exact lines", func(t *testing.T) {
+		var file bytes.Buffer
+		data := &datasetWriter{w: &file, lineup: "idle-v1"}
+		err := data.writeGame(gameRecord{Seed: 12, Seat: 3, examples: []turnExample{
+			{turn: 35, board: "turn 35/500\nplanets", move: "3>7 11\n12>9 40"},
+			{turn: 37, board: "turn 37/500\nplanets", move: "hold"},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// In JSON, a line break inside a text is written as \n, so each
+		// example stays on one line.
+		want := `{"seed":12,"seat":3,"turn":35,"lineup":"idle-v1","format":"board-text-v1","board":"turn 35/500\nplanets","move":"3>7 11\n12>9 40"}` + "\n" +
+			`{"seed":12,"seat":3,"turn":37,"lineup":"idle-v1","format":"board-text-v1","board":"turn 37/500\nplanets","move":"hold"}` + "\n"
+		if got := file.String(); got != want {
+			t.Errorf("wrote:\n%s\nwant:\n%s", got, want)
+		}
+		if data.picked != 2 {
+			t.Errorf("picked = %d, want 2", data.picked)
+		}
+	})
+
+	t.Run("a short run", func(t *testing.T) {
+		// One seed from each of the four seats, three turns from each game.
+		const turns = 3
+		opts := testOptions(t, "run", 4)
+		opts.testers = []string{"idle"}
+		config := testConfig(t)
+		config.dataset, config.datasetTurns = true, turns
+		if complete, err := runWith(ctx, opts, config, io.Discard); err != nil || !complete {
+			t.Fatalf("complete = %v, err = %v; want a complete run", complete, err)
+		}
+		file, err := os.ReadFile(filepath.Join(opts.out, "examples.partial.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		perSeat := map[int]int{}
+		for line := range strings.Lines(string(file)) {
+			var e exampleLine
+			if err := json.Unmarshal([]byte(line), &e); err != nil {
+				t.Fatalf("line %q: %v", line, err)
+			}
+			if e.Seed != opts.seedStart || e.Lineup != defaultOpponent {
+				t.Errorf("seed %d against %q, want seed %d against %q", e.Seed, e.Lineup, opts.seedStart, defaultOpponent)
+			}
+			perSeat[e.Seat]++
+		}
+		if want := map[int]int{0: turns, 1: turns, 2: turns, 3: turns}; !maps.Equal(perSeat, want) {
+			t.Errorf("examples per seat = %v, want %v", perSeat, want)
+		}
+	})
+
+	t.Run("a failed write", func(t *testing.T) {
+		// One worker plays the games in turn. The first game's write fails,
+		// so the run must stop before completing them all.
+		var jobs []job
+		for seat := range players {
+			jobs = append(jobs, job{tester: "idle", seed: 1_000_000, seat: seat})
+		}
+		config := testConfig(t)
+		config.dataset, config.datasetTurns = true, 3
+		data := &datasetWriter{w: fullDisk{}}
+		records, err := playAll(ctx, 1, jobs, config, io.Discard, data, io.Discard, time.Now())
+		if !errors.Is(err, errFullDisk) {
+			t.Fatalf("error = %v, want %v", err, errFullDisk)
+		}
+		completed := 0
+		for _, r := range records {
+			if r.Status == statusCompleted {
+				completed++
+			}
+		}
+		if completed == len(jobs) {
+			t.Errorf("all %d games were played, want the run stopped early", completed)
+		}
+	})
+}
+
+// fullDisk is a file that can't be written to.
+type fullDisk struct{}
+
+var errFullDisk = errors.New("disk full")
+
+func (fullDisk) Write([]byte) (int, error) { return 0, errFullDisk }
 
 // holdCounter is a tester that always holds. Each turn, it adds the turn to
 // chosen if it has any ships at home, and adds 1 to forced if it has none.

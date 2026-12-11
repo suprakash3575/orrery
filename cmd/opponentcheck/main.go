@@ -355,6 +355,18 @@ func runWith(ctx context.Context, opts options, config matchConfig, console io.W
 		return false, err
 	}
 	defer stream.Close()
+	// data writes the training examples; nil without -dataset. The file is
+	// called partial because games finish in a different order on every run,
+	// and the run may still fail.
+	var data *datasetWriter
+	if config.dataset {
+		partial, err := os.OpenFile(filepath.Join(opts.out, "examples.partial.jsonl"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err != nil {
+			return false, err
+		}
+		defer partial.Close()
+		data = &datasetWriter{w: partial, lineup: config.opponents.String()}
+	}
 
 	var jobs []job
 	planned := map[string]int{}
@@ -369,7 +381,10 @@ func runWith(ctx context.Context, opts options, config matchConfig, console io.W
 	fmt.Fprintf(console, "opponentcheck: %d games (%d testers x %d seeds x %d seats) on %d workers\n",
 		len(jobs), len(opts.testers), opts.seeds, players, opts.workers)
 
-	records := playAll(ctx, opts.workers, jobs, config, stream, console, started)
+	records, err := playAll(ctx, opts.workers, jobs, config, stream, data, console, started)
+	if err != nil {
+		return false, err
+	}
 
 	// Every record is written, completed or not; sorting by (tester, seed,
 	// seat) makes the files independent of the order games finished in.
@@ -427,7 +442,13 @@ func runWith(ctx context.Context, opts options, config matchConfig, console io.W
 // job that was started. Each finished game is appended to stream straight
 // away. Once the context is cancelled, no new game starts; games already
 // running stop at their next turn and are recorded as cancelled.
-func playAll(ctx context.Context, workers int, jobs []job, config matchConfig, stream io.Writer, console io.Writer, started time.Time) []gameRecord {
+//
+// With a data writer (nil without -dataset), each finished game's examples
+// are written too. A dataset with missing lines is no use, so if a write
+// fails, playAll cancels the remaining games and returns the error.
+func playAll(ctx context.Context, workers int, jobs []job, config matchConfig, stream io.Writer, data *datasetWriter, console io.Writer, started time.Time) ([]gameRecord, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	queue := make(chan job)
 	results := make(chan gameRecord)
 	var wg sync.WaitGroup
@@ -456,13 +477,26 @@ func playAll(ctx context.Context, workers int, jobs []job, config matchConfig, s
 	heartbeat := time.NewTicker(heartbeatEvery)
 	defer heartbeat.Stop()
 	var records []gameRecord
+	// dataErr is the first error writing the dataset. The loop keeps going
+	// after one, because every worker must be able to hand over its last
+	// record before it can stop.
+	var dataErr error
 	completed := 0
 	for {
 		select {
 		case r, ok := <-results:
 			if !ok {
-				return records
+				return records, dataErr
 			}
+			if data != nil && dataErr == nil {
+				if err := data.writeGame(r); err != nil {
+					dataErr = fmt.Errorf("write dataset: %w", err)
+					cancel()
+				}
+			}
+			// The records are kept until the run ends, so drop the boards
+			// now that they are written, or they would fill the memory.
+			r.examples = nil
 			records = append(records, r)
 			if r.Status == statusCompleted {
 				completed++
