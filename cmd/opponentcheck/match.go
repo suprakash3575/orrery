@@ -69,6 +69,11 @@ type gameRecord struct {
 	// Seconds is the wall-clock time this game took.
 	Seconds float64 `json:"seconds"`
 
+	// forcedHolds counts the turns on which the tester had nothing to launch
+	// (see dataset.go), and stays 0 without -dataset. It is unexported so
+	// that encoding/json skips it: games.jsonl must not change.
+	forcedHolds int
+
 	// TesterCounts holds the tester's aim and decode counts. It is set only
 	// for a completed game whose tester reports AimStats (heuristic-v2), and
 	// nil otherwise. Embedded as a pointer, its fields appear at the top
@@ -125,6 +130,8 @@ type matchConfig struct {
 	// turn of the tested seat. run allows it only for the standard
 	// heuristic-v2 tester.
 	checkMoveDecode bool
+	// dataset says the run saves training examples (see dataset.go).
+	dataset bool
 	// newTester overrides how a tester's agent is built; tests use it to
 	// inject a failing agent. Nil uses buildTester.
 	newTester func(ctx context.Context, j job, live *game.Game) (agent.Agent, error)
@@ -218,6 +225,11 @@ func playGame(ctx context.Context, config matchConfig, j job) (record gameRecord
 						return fail(g.Turn, &seat, fmt.Errorf("move-decode check: %w", err))
 					}
 					moveDecodeChecked += len(decision.Actions)
+				}
+				// A turn with nothing to launch is no decision, so the
+				// dataset leaves it out and only counts it.
+				if config.dataset && !canLaunch(g, seat) {
+					record.forcedHolds++
 				}
 			}
 			actions = append(actions, decision.Actions...)

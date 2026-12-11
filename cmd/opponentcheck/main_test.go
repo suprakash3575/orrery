@@ -397,6 +397,10 @@ func TestParseOptionsRefusesBadFlags(t *testing.T) {
 		// -canonical plays nothing, so a flag that shapes a run means the
 		// command was put together by mistake.
 		{name: "canonical with seeds", args: []string{"-canonical", "-seeds", "3", "idle-v1"}, wantErr: "-canonical cannot be combined with other flags"},
+		// A seat-game cannot save fewer than no turns.
+		{name: "negative dataset", args: []string{"-dataset", "-1"}, wantErr: "-dataset must be at least 0"},
+		// Only a move that passed the move-decode check may be saved.
+		{name: "dataset without move check", args: []string{"-dataset", "20"}, wantErr: "-dataset needs -check-move-decode"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -404,6 +408,34 @@ func TestParseOptionsRefusesBadFlags(t *testing.T) {
 			_, err := parseOptions(args, io.Discard)
 			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
 				t.Fatalf("parseOptions(%q) error = %v, want one containing %q", test.args, err, test.wantErr)
+			}
+		})
+	}
+}
+
+// TestParseOptionsDataset checks that leaving -dataset out (save nothing)
+// and typing -dataset 0 (save every eligible turn) are told apart, although
+// the turn count is 0 in both.
+func TestParseOptionsDataset(t *testing.T) {
+	tests := []struct {
+		name      string
+		args      []string
+		want      bool
+		wantTurns int
+	}{
+		{name: "left out", args: nil, want: false, wantTurns: 0},
+		{name: "zero", args: []string{"-dataset", "0", "-check-move-decode"}, want: true, wantTurns: 0},
+		{name: "twenty", args: []string{"-dataset", "20", "-check-move-decode"}, want: true, wantTurns: 20},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			args := append(test.args, "-out", filepath.Join(t.TempDir(), "out"))
+			opts, err := parseOptions(args, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if opts.dataset != test.want || opts.datasetTurns != test.wantTurns {
+				t.Fatalf("parseOptions(%q): dataset = %v, turns = %d; want %v, %d", test.args, opts.dataset, opts.datasetTurns, test.want, test.wantTurns)
 			}
 		})
 	}

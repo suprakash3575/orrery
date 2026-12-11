@@ -79,6 +79,14 @@ type options struct {
 	checkDecode bool
 	// checkMoveDecode turns on the move-decode check (see movecheck.go).
 	checkMoveDecode bool
+	// dataset says whether -dataset was typed. It needs its own field
+	// because datasetTurns is 0 both when the flag is left out (save
+	// nothing) and when -dataset 0 is typed (save every eligible turn).
+	dataset bool
+	// datasetTurns is the most turns to save from each seat-game, which is
+	// one game played from one seat. 0 means no limit. It means nothing
+	// unless dataset is true.
+	datasetTurns int
 	// canonical holds the specs to print in canonical form (-canonical).
 	// When it is set, no other option is, and nothing is played.
 	canonical         []string
@@ -161,6 +169,8 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 		"needs a -tester-spec of heuristic-v2 with whole_garrison=1, learner_aim=1, no_aim_check=1 and no epsilon")
 	checkMoveDecode := flags.Bool("check-move-decode", false, "fail any game in which the tester makes a launch that, written as a text move, read back and decoded, "+
 		"does not come out the same; needs the -tester-spec "+agent.HeuristicV2Default)
+	datasetTurns := flags.Int("dataset", 0, "save up to this many of the tester's turns from each seat-game as training examples; "+
+		"0 saves every turn on which the tester could launch; leave the flag out to save nothing; needs -check-move-decode")
 	seedStart := flags.Int64("seed-start", 1_000_000, "first scenario seed (the reusable validation range starts at 1000000)")
 	seeds := flags.Int("seeds", 25, "number of consecutive seeds; each is played from every seat")
 	probability := flags.Float64("launch-probability", defaultLaunchProbability, "diagnostic agents' chance to launch from each source each turn")
@@ -194,18 +204,21 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	}
 	opts := options{
 		testerSpec: strings.TrimSpace(*testerSpec), checkDecode: *checkDecode, checkMoveDecode: *checkMoveDecode,
-		seedStart: *seedStart, seeds: *seeds, launchProbability: *probability,
+		datasetTurns: *datasetTurns,
+		seedStart:    *seedStart, seeds: *seeds, launchProbability: *probability,
 		workers: *workers, opponent: *opponent, random: *random, out: *out,
 	}
 	// Whether a flag was typed is asked of flags.Visit (which sees just the
 	// flags actually given), never of its value. -testers has a default, so
 	// its value can't tell; and -tester-spec typed with an empty value, say
 	// from an unset variable in a script, must not quietly fall back to the
-	// fixed testers.
+	// fixed testers. -dataset 0 and no -dataset both leave the value 0, but
+	// mean opposite things.
 	testersGiven, testerSpecGiven := false, false
 	flags.Visit(func(f *flag.Flag) {
 		testersGiven = testersGiven || f.Name == "testers"
 		testerSpecGiven = testerSpecGiven || f.Name == "tester-spec"
+		opts.dataset = opts.dataset || f.Name == "dataset"
 	})
 	switch {
 	case testerSpecGiven && opts.testerSpec == "":
@@ -234,6 +247,12 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 		return options{}, errors.New("-workers must be at least 1")
 	case opts.launchProbability < 0 || opts.launchProbability > 1:
 		return options{}, errors.New("-launch-probability must be in [0, 1]")
+	case opts.datasetTurns < 0:
+		return options{}, errors.New("-dataset must be at least 0")
+	// A saved move must first pass the move-decode check on its own turn, so
+	// a move that doesn't decode back exactly never becomes an example.
+	case opts.dataset && !opts.checkMoveDecode:
+		return options{}, errors.New("-dataset needs -check-move-decode")
 	}
 	return opts, nil
 }
@@ -295,7 +314,7 @@ func run(ctx context.Context, opts options, console io.Writer) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("-random: %w", err)
 	}
-	config := matchConfig{opponents: opponents, random: random, launchProbability: opts.launchProbability, checkDecode: opts.checkDecode, checkMoveDecode: opts.checkMoveDecode}
+	config := matchConfig{opponents: opponents, random: random, launchProbability: opts.launchProbability, checkDecode: opts.checkDecode, checkMoveDecode: opts.checkMoveDecode, dataset: opts.dataset}
 	if opts.testerSpec != "" {
 		if config.tester, err = agent.ParseFactory(opts.testerSpec); err != nil {
 			return false, fmt.Errorf("-tester-spec: %w", err)
