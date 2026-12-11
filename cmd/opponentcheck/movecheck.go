@@ -59,11 +59,14 @@ func checkMoveDecodeAllowed(tester agent.Factory) error {
 //
 // A turn with no launches still goes through every stage: it must be
 // written as "hold" and decode to no launches.
-func checkMoveDecode(live *game.Game, seat int, choices []agent.LaunchChoice, actions []game.Action) error {
+//
+// It returns the text that passed, so that the dataset (dataset.go) saves
+// exactly the text that was checked. On any error the text is empty.
+func checkMoveDecode(live *game.Game, seat int, choices []agent.LaunchChoice, actions []game.Action) (string, error) {
 	// Stage 1: build the move. LastChoices()[i] describes actions[i], so the
 	// counts must agree, and each pair must name the same source.
 	if len(choices) != len(actions) {
-		return fmt.Errorf("%d choices for %d launches", len(choices), len(actions))
+		return "", fmt.Errorf("%d choices for %d launches", len(choices), len(actions))
 	}
 	move := make(textplay.Move, len(choices))
 	for i, c := range choices {
@@ -71,10 +74,10 @@ func checkMoveDecode(live *game.Game, seat int, choices []agent.LaunchChoice, ac
 		// direction, which no text move can say. The standard bot never
 		// makes one, so seeing one means the tester isn't what was checked.
 		if c.Target == agent.NoTarget {
-			return fmt.Errorf("launch %d: body %d made a random move, which no text move can say", i, c.Source)
+			return "", fmt.Errorf("launch %d: body %d made a random move, which no text move can say", i, c.Source)
 		}
 		if c.Source != actions[i].PlanetID {
-			return fmt.Errorf("launch %d: choice says body %d, action says body %d", i, c.Source, actions[i].PlanetID)
+			return "", fmt.Errorf("launch %d: choice says body %d, action says body %d", i, c.Source, actions[i].PlanetID)
 		}
 		// The choice gives where the ships go; the action gives how many.
 		move[i] = textplay.Launch{Source: c.Source, Target: c.Target, Ships: actions[i].Ships}
@@ -86,20 +89,20 @@ func checkMoveDecode(live *game.Game, seat int, choices []agent.LaunchChoice, ac
 	text := textplay.FormatMove(move)
 	parsed, err := textplay.ParseMove(text)
 	if err != nil {
-		return fmt.Errorf("parse %q: %w", text, err)
+		return "", fmt.Errorf("parse %q: %w", text, err)
 	}
 	want := slices.Clone(move)
 	slices.SortFunc(want, func(a, b textplay.Launch) int { return cmp.Compare(a.Source, b.Source) })
 	// slices.Equal treats a nil move and an empty one as equal, so a hold
 	// matches whichever of the two ParseMove returns.
 	if !slices.Equal(parsed, want) {
-		return fmt.Errorf("text %q reads back as %+v, want %+v", text, parsed, want)
+		return "", fmt.Errorf("text %q reads back as %+v, want %+v", text, parsed, want)
 	}
 
 	// Stage 3: decode on the live board, as the model's moves will be.
 	decoded, err := textplay.Decode(live, seat, parsed)
 	if err != nil {
-		return fmt.Errorf("decode %q: %w", text, err)
+		return "", fmt.Errorf("decode %q: %w", text, err)
 	}
 
 	// Stage 4: compare. Decode keeps the parsed move's order (by source),
@@ -109,12 +112,12 @@ func checkMoveDecode(live *game.Game, seat int, choices []agent.LaunchChoice, ac
 	got := slices.Clone(actions)
 	slices.SortFunc(got, func(a, b game.Action) int { return cmp.Compare(a.PlanetID, b.PlanetID) })
 	if len(decoded) != len(got) {
-		return fmt.Errorf("decoder made %d launches from %d choices", len(decoded), len(got))
+		return "", fmt.Errorf("decoder made %d launches from %d choices", len(decoded), len(got))
 	}
 	for i := range got {
 		if !sameLaunch(got[i], decoded[i]) {
-			return fmt.Errorf("body %d: bot launched %+v, decoder made %+v", got[i].PlanetID, got[i], decoded[i])
+			return "", fmt.Errorf("body %d: bot launched %+v, decoder made %+v", got[i].PlanetID, got[i], decoded[i])
 		}
 	}
-	return nil
+	return text, nil
 }

@@ -12,6 +12,7 @@ import (
 	"orrery/game"
 	"orrery/mlenv"
 	"orrery/scenario"
+	"orrery/textplay"
 )
 
 // players is the seat count on every map this harness plays: generator-v2-4p.
@@ -73,6 +74,11 @@ type gameRecord struct {
 	// (see dataset.go), and stays 0 without -dataset. It is unexported so
 	// that encoding/json skips it: games.jsonl must not change.
 	forcedHolds int
+	// examples are the turns to save, in turn order: those pickTurns chose
+	// from the turns on which the tester could launch. They are set only
+	// for a completed game played with -dataset, and are unexported for the
+	// same reason as forcedHolds.
+	examples []turnExample
 
 	// TesterCounts holds the tester's aim and decode counts. It is set only
 	// for a completed game whose tester reports AimStats (heuristic-v2), and
@@ -130,8 +136,13 @@ type matchConfig struct {
 	// turn of the tested seat. run allows it only for the standard
 	// heuristic-v2 tester.
 	checkMoveDecode bool
-	// dataset says the run saves training examples (see dataset.go).
+	// dataset says the run saves training examples (see dataset.go). The
+	// options allow it only with checkMoveDecode, which supplies each
+	// example's move text.
 	dataset bool
+	// datasetTurns is the most turns to save from each game; 0 means no
+	// limit. It means nothing unless dataset is true.
+	datasetTurns int
 	// newTester overrides how a tester's agent is built; tests use it to
 	// inject a failing agent. Nil uses buildTester.
 	newTester func(ctx context.Context, j job, live *game.Game) (agent.Agent, error)
@@ -180,6 +191,10 @@ func playGame(ctx context.Context, config matchConfig, j job) (record gameRecord
 	// passed each check. They are copied into the record only if the game
 	// completes.
 	decodeChecked, moveDecodeChecked := 0, 0
+	// examples are the turns remembered for the dataset. Like the counts,
+	// they reach the record only if the game completes, so a game that fails
+	// partway leaves nothing in the dataset.
+	var examples []turnExample
 	// reporter is the tester, seen through the one method both checks
 	// read: LastChoices, which says which body each launch aimed at. It is
 	// nil when neither check is on.
@@ -220,16 +235,28 @@ func playGame(ctx context.Context, config matchConfig, j job) (record gameRecord
 					}
 					decodeChecked += len(decision.Actions)
 				}
+				// moveText is this turn's move as text.
+				var moveText string
 				if config.checkMoveDecode {
-					if err := checkMoveDecode(g, seat, reporter.LastChoices(), decision.Actions); err != nil {
+					if moveText, err = checkMoveDecode(g, seat, reporter.LastChoices(), decision.Actions); err != nil {
 						return fail(g.Turn, &seat, fmt.Errorf("move-decode check: %w", err))
 					}
 					moveDecodeChecked += len(decision.Actions)
 				}
-				// A turn with nothing to launch is no decision, so the
-				// dataset leaves it out and only counts it.
-				if config.dataset && !canLaunch(g, seat) {
-					record.forcedHolds++
+				if config.dataset {
+					if canLaunch(g, seat) {
+						// A fresh view, because an agent may change the
+						// one it was given.
+						board, err := textplay.RenderBoard(agent.NewView(g), frame)
+						if err != nil {
+							return fail(g.Turn, &seat, fmt.Errorf("render board: %w", err))
+						}
+						examples = append(examples, turnExample{turn: g.Turn, board: board, move: moveText})
+					} else {
+						// With nothing to launch there is no decision to
+						// learn from, so the turn is only counted.
+						record.forcedHolds++
+					}
 				}
 			}
 			actions = append(actions, decision.Actions...)
@@ -243,6 +270,7 @@ func playGame(ctx context.Context, config matchConfig, j job) (record gameRecord
 	}
 
 	record.Status = statusCompleted
+	record.examples = pickTurns(examples, config.datasetTurns, j.seed, j.seat)
 	record.FinishTurn = g.Turn
 	record.Termination = "turn-limit"
 	if g.EliminationReached() {
