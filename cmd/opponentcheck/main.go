@@ -77,6 +77,16 @@ type options struct {
 	testerSpec string
 	// checkDecode turns on the decode check (see decodecheck.go).
 	checkDecode bool
+	// checkMoveDecode turns on the move-decode check (see movecheck.go).
+	checkMoveDecode bool
+	// dataset says whether -dataset was typed. It needs its own field
+	// because datasetTurns is 0 both when the flag is left out (save
+	// nothing) and when -dataset 0 is typed (save every eligible turn).
+	dataset bool
+	// datasetTurns is the most turns to save from each seat-game, which is
+	// one game played from one seat. 0 means no limit. It means nothing
+	// unless dataset is true.
+	datasetTurns int
 	// canonical holds the specs to print in canonical form (-canonical).
 	// When it is set, no other option is, and nothing is played.
 	canonical         []string
@@ -101,7 +111,11 @@ type runMeta struct {
 	TesterSpec string `json:"tester_spec,omitempty"`
 	// CheckDecode records that the decode check ran on every tested turn;
 	// left out when it didn't, so other runs' summaries are unchanged.
-	CheckDecode       bool    `json:"check_decode,omitempty"`
+	CheckDecode bool `json:"check_decode,omitempty"`
+	// CheckMoveDecode records that the move-decode check ran on every
+	// tested turn; left out when it didn't, so other runs' summaries are
+	// unchanged.
+	CheckMoveDecode   bool    `json:"check_move_decode,omitempty"`
 	SeedStart         int64   `json:"seed_start"`
 	Seeds             int     `json:"seeds"`
 	Opponent          string  `json:"opponent"`
@@ -153,6 +167,10 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	testerSpec := flags.String("tester-spec", "", "agent spec for the tested seat instead of the fixed testers; cannot be combined with -testers")
 	checkDecode := flags.Bool("check-decode", false, "fail any game in which the tester makes a launch the learner's decoder would not make the same way; "+
 		"needs a -tester-spec of heuristic-v2 with whole_garrison=1, learner_aim=1, no_aim_check=1 and no epsilon")
+	checkMoveDecode := flags.Bool("check-move-decode", false, "fail any game in which the tester makes a launch that, written as a text move, read back and decoded, "+
+		"does not come out the same; needs the -tester-spec "+agent.HeuristicV2Default)
+	datasetTurns := flags.Int("dataset", 0, "save up to this many of the tester's turns from each seat-game as training examples; "+
+		"0 saves every turn on which the tester could launch; leave the flag out to save nothing; needs -check-move-decode")
 	seedStart := flags.Int64("seed-start", 1_000_000, "first scenario seed (the reusable validation range starts at 1000000)")
 	seeds := flags.Int("seeds", 25, "number of consecutive seeds; each is played from every seat")
 	probability := flags.Float64("launch-probability", defaultLaunchProbability, "diagnostic agents' chance to launch from each source each turn")
@@ -185,19 +203,22 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 		return options{}, fmt.Errorf("unexpected arguments: %v", flags.Args())
 	}
 	opts := options{
-		testerSpec: strings.TrimSpace(*testerSpec), checkDecode: *checkDecode,
-		seedStart: *seedStart, seeds: *seeds, launchProbability: *probability,
+		testerSpec: strings.TrimSpace(*testerSpec), checkDecode: *checkDecode, checkMoveDecode: *checkMoveDecode,
+		datasetTurns: *datasetTurns,
+		seedStart:    *seedStart, seeds: *seeds, launchProbability: *probability,
 		workers: *workers, opponent: *opponent, random: *random, out: *out,
 	}
 	// Whether a flag was typed is asked of flags.Visit (which sees just the
 	// flags actually given), never of its value. -testers has a default, so
 	// its value can't tell; and -tester-spec typed with an empty value, say
 	// from an unset variable in a script, must not quietly fall back to the
-	// fixed testers.
+	// fixed testers. -dataset 0 and no -dataset both leave the value 0, but
+	// mean opposite things.
 	testersGiven, testerSpecGiven := false, false
 	flags.Visit(func(f *flag.Flag) {
 		testersGiven = testersGiven || f.Name == "testers"
 		testerSpecGiven = testerSpecGiven || f.Name == "tester-spec"
+		opts.dataset = opts.dataset || f.Name == "dataset"
 	})
 	switch {
 	case testerSpecGiven && opts.testerSpec == "":
@@ -226,6 +247,12 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 		return options{}, errors.New("-workers must be at least 1")
 	case opts.launchProbability < 0 || opts.launchProbability > 1:
 		return options{}, errors.New("-launch-probability must be in [0, 1]")
+	case opts.datasetTurns < 0:
+		return options{}, errors.New("-dataset must be at least 0")
+	// A saved move must first pass the move-decode check on its own turn, so
+	// a move that doesn't decode back exactly never becomes an example.
+	case opts.dataset && !opts.checkMoveDecode:
+		return options{}, errors.New("-dataset needs -check-move-decode")
 	}
 	return opts, nil
 }
@@ -287,7 +314,7 @@ func run(ctx context.Context, opts options, console io.Writer) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("-random: %w", err)
 	}
-	config := matchConfig{opponents: opponents, random: random, launchProbability: opts.launchProbability, checkDecode: opts.checkDecode}
+	config := matchConfig{opponents: opponents, random: random, launchProbability: opts.launchProbability, checkDecode: opts.checkDecode, checkMoveDecode: opts.checkMoveDecode, dataset: opts.dataset, datasetTurns: opts.datasetTurns}
 	if opts.testerSpec != "" {
 		if config.tester, err = agent.ParseFactory(opts.testerSpec); err != nil {
 			return false, fmt.Errorf("-tester-spec: %w", err)
@@ -297,6 +324,15 @@ func run(ctx context.Context, opts options, console io.Writer) (bool, error) {
 	// canonical spec says which settings are on.
 	if opts.checkDecode {
 		if err := checkDecodeAllowed(config.tester); err != nil {
+			return false, err
+		}
+	}
+	// No tester passes both checks: -check-decode needs the restricted
+	// settings, and -check-move-decode refuses any changed setting. So a run
+	// asking for both always stops at one of them, and needs no rule of its
+	// own.
+	if opts.checkMoveDecode {
+		if err := checkMoveDecodeAllowed(config.tester); err != nil {
 			return false, err
 		}
 	}
@@ -319,6 +355,19 @@ func runWith(ctx context.Context, opts options, config matchConfig, console io.W
 		return false, err
 	}
 	defer stream.Close()
+	// data writes the training examples; nil without -dataset. The file is
+	// called partial because games finish in a different order on every run,
+	// and the run may still fail.
+	var data *datasetWriter
+	var partial *os.File
+	if config.dataset {
+		partial, err = os.OpenFile(filepath.Join(opts.out, "examples.partial.jsonl"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err != nil {
+			return false, err
+		}
+		defer partial.Close()
+		data = &datasetWriter{w: partial, lineup: config.opponents.String()}
+	}
 
 	var jobs []job
 	planned := map[string]int{}
@@ -333,7 +382,10 @@ func runWith(ctx context.Context, opts options, config matchConfig, console io.W
 	fmt.Fprintf(console, "opponentcheck: %d games (%d testers x %d seeds x %d seats) on %d workers\n",
 		len(jobs), len(opts.testers), opts.seeds, players, opts.workers)
 
-	records := playAll(ctx, opts.workers, jobs, config, stream, console, started)
+	records, err := playAll(ctx, opts.workers, jobs, config, stream, data, console, started)
+	if err != nil {
+		return false, err
+	}
 
 	// Every record is written, completed or not; sorting by (tester, seed,
 	// seat) makes the files independent of the order games finished in.
@@ -356,7 +408,7 @@ func runWith(ctx context.Context, opts options, config matchConfig, console io.W
 	complete := completed == len(jobs)
 	meta := runMeta{
 		Command: os.Args, Commit: buildCommit(), GoVersion: runtime.Version(),
-		Status: "complete", Testers: opts.testers, TesterSpec: opts.testerSpec, CheckDecode: opts.checkDecode, SeedStart: opts.seedStart, Seeds: opts.seeds,
+		Status: "complete", Testers: opts.testers, TesterSpec: opts.testerSpec, CheckDecode: opts.checkDecode, CheckMoveDecode: opts.checkMoveDecode, SeedStart: opts.seedStart, Seeds: opts.seeds,
 		Opponent: opts.opponent, Random: opts.random, LaunchProbability: opts.launchProbability,
 		Workers: opts.workers, Planned: len(jobs), Completed: completed,
 		ElapsedSeconds: time.Since(started).Seconds(),
@@ -383,6 +435,14 @@ func runWith(ctx context.Context, opts options, config matchConfig, console io.W
 	if err := os.WriteFile(filepath.Join(opts.out, "summary.md"), []byte(markdownSummary(meta, summaries, calib, decision, notes)), 0o644); err != nil {
 		return false, err
 	}
+	// The final dataset is made only from a complete run: with games
+	// missing, it couldn't be rebuilt to match. It comes after the
+	// summaries, so a failure here doesn't lose them.
+	if data != nil && complete {
+		if err := finishDataset(opts.out, partial, data, config, meta, records); err != nil {
+			return false, fmt.Errorf("finish dataset: %w", err)
+		}
+	}
 	fmt.Fprintf(console, "opponentcheck: %s; verdict: %s\nresults: %s\n", meta.Status, decision, opts.out)
 	return complete, nil
 }
@@ -391,7 +451,13 @@ func runWith(ctx context.Context, opts options, config matchConfig, console io.W
 // job that was started. Each finished game is appended to stream straight
 // away. Once the context is cancelled, no new game starts; games already
 // running stop at their next turn and are recorded as cancelled.
-func playAll(ctx context.Context, workers int, jobs []job, config matchConfig, stream io.Writer, console io.Writer, started time.Time) []gameRecord {
+//
+// With a data writer (nil without -dataset), each finished game's examples
+// are written too. A dataset with missing lines is no use, so if a write
+// fails, playAll cancels the remaining games and returns the error.
+func playAll(ctx context.Context, workers int, jobs []job, config matchConfig, stream io.Writer, data *datasetWriter, console io.Writer, started time.Time) ([]gameRecord, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	queue := make(chan job)
 	results := make(chan gameRecord)
 	var wg sync.WaitGroup
@@ -420,13 +486,26 @@ func playAll(ctx context.Context, workers int, jobs []job, config matchConfig, s
 	heartbeat := time.NewTicker(heartbeatEvery)
 	defer heartbeat.Stop()
 	var records []gameRecord
+	// dataErr is the first error writing the dataset. The loop keeps going
+	// after one, because every worker must be able to hand over its last
+	// record before it can stop.
+	var dataErr error
 	completed := 0
 	for {
 		select {
 		case r, ok := <-results:
 			if !ok {
-				return records
+				return records, dataErr
 			}
+			if data != nil && dataErr == nil {
+				if err := data.writeGame(r); err != nil {
+					dataErr = fmt.Errorf("write dataset: %w", err)
+					cancel()
+				}
+			}
+			// The records are kept until the run ends, so drop the boards
+			// now that they are written, or they would fill the memory.
+			r.examples = nil
 			records = append(records, r)
 			if r.Status == statusCompleted {
 				completed++
