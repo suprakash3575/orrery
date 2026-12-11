@@ -5,13 +5,17 @@ import (
 	"bytes"
 	"cmp"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 
 	"orrery/game"
+	"orrery/scenario"
 	"orrery/textplay"
 )
 
@@ -252,4 +256,120 @@ func sortExamples(partialPath, finalPath string) (int, error) {
 		return 0, err
 	}
 	return len(places), nil
+}
+
+// manifest is the recipe for rebuilding a dataset, written to manifest.json.
+// Playing the same games with the same code and settings must give a file
+// with the same ExamplesSHA256.
+//
+// For example, with made-up values and "..." for text left out:
+//
+//	{
+//	  "command": ["opponentcheck", "-dataset", "20", "..."],
+//	  "commit": "7086661...",
+//	  "go_version": "go1.27.4",
+//	  "platform": "darwin/arm64",
+//	  "generator": "generator-v2-4p",
+//	  "teacher": "heuristic-v2:...",
+//	  "opponent": "random-v1:...",
+//	  "seed_start": 0,
+//	  "seeds": 10,
+//	  "board_format": "board-text-v1",
+//	  "turns_per_seat_game": 20,
+//	  "turn_hash": "sha256",
+//	  "turn_hash_input": "seed/seat/turn",
+//	  "forced_holds": 412,
+//	  "examples": 800,
+//	  "examples_sha256": "5dfe3be2..."
+//	}
+type manifest struct {
+	Command []string `json:"command"`
+	// Commit is the code the program was built from. It covers the game
+	// engine too, which has no version of its own.
+	Commit string `json:"commit"`
+	// GoVersion and Platform matter because processors can round decimals
+	// slightly differently, which can change how a game goes.
+	GoVersion string `json:"go_version"`
+	Platform  string `json:"platform"`
+	// Generator names the version of the code that makes the maps.
+	Generator string `json:"generator"`
+	// Teacher is the tested bot, whose moves the dataset teaches. Opponent
+	// is who it played against. Both are in canonical form.
+	Teacher  string `json:"teacher"`
+	Opponent string `json:"opponent"`
+	// The maps are Seeds consecutive seeds, starting at SeedStart.
+	SeedStart   int64  `json:"seed_start"`
+	Seeds       int    `json:"seeds"`
+	BoardFormat string `json:"board_format"`
+	// TurnsPerSeatGame is the most turns saved from each game; 0 means no
+	// limit. TurnHash and TurnHashInput say how they were picked (see
+	// pickTurns).
+	TurnsPerSeatGame int    `json:"turns_per_seat_game"`
+	TurnHash         string `json:"turn_hash"`
+	TurnHashInput    string `json:"turn_hash_input"`
+	// ForcedHolds is how many turns, over all games, were left out because
+	// the bot had nothing to launch.
+	ForcedHolds int `json:"forced_holds"`
+	// Examples is how many lines examples.jsonl has.
+	Examples int `json:"examples"`
+	// ExamplesSHA256 is the fingerprint of examples.jsonl: two files with
+	// the same one are identical.
+	ExamplesSHA256 string `json:"examples_sha256"`
+}
+
+// finishDataset makes the final dataset in dir from a complete run: the
+// sorted examples.jsonl, then manifest.json.
+//
+// The manifest is written last, after every check has passed. So if it
+// exists, the dataset is complete.
+func finishDataset(dir string, partial *os.File, data *datasetWriter, config matchConfig, meta runMeta, records []gameRecord) error {
+	// Closing comes first, so that an error in the last write shows up
+	// before the file is read back.
+	if err := partial.Close(); err != nil {
+		return err
+	}
+	final := filepath.Join(dir, "examples.jsonl")
+	written, err := sortExamples(partial.Name(), final)
+	if err != nil {
+		return err
+	}
+	if written != data.picked {
+		return fmt.Errorf("the games handed over %d examples, but the file has %d", data.picked, written)
+	}
+	hash, err := fileSHA256(final)
+	if err != nil {
+		return err
+	}
+	forcedHolds := 0
+	for _, r := range records {
+		forcedHolds += r.forcedHolds
+	}
+	text, err := json.MarshalIndent(manifest{
+		Command: meta.Command, Commit: meta.Commit, GoVersion: meta.GoVersion,
+		Platform:  runtime.GOOS + "/" + runtime.GOARCH,
+		Generator: scenario.GeneratorV2{FourPlayer: true}.ID(),
+		Teacher:   config.tester.Spec().String(), Opponent: data.lineup,
+		SeedStart: meta.SeedStart, Seeds: meta.Seeds,
+		BoardFormat:      textplay.BoardFormat,
+		TurnsPerSeatGame: config.datasetTurns, TurnHash: "sha256", TurnHashInput: "seed/seat/turn",
+		ForcedHolds: forcedHolds, Examples: written, ExamplesSHA256: hash,
+	}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "manifest.json"), append(text, '\n'), 0o644)
+}
+
+// fileSHA256 reads a file back from disk and returns its SHA-256, in hex.
+func fileSHA256(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }

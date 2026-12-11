@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -231,12 +234,7 @@ func TestDatasetWriting(t *testing.T) {
 	})
 
 	t.Run("a short run", func(t *testing.T) {
-		// One seed from each of the four seats, three turns from each game.
-		const turns = 3
-		opts := testOptions(t, "run", 4)
-		opts.testers = []string{"idle"}
-		config := testConfig(t)
-		config.dataset, config.datasetTurns = true, turns
+		opts, config := idleRun(t, 4)
 		if complete, err := runWith(ctx, opts, config, io.Discard); err != nil || !complete {
 			t.Fatalf("complete = %v, err = %v; want a complete run", complete, err)
 		}
@@ -255,6 +253,7 @@ func TestDatasetWriting(t *testing.T) {
 			}
 			perSeat[e.Seat]++
 		}
+		turns := config.datasetTurns
 		if want := map[int]int{0: turns, 1: turns, 2: turns, 3: turns}; !maps.Equal(perSeat, want) {
 			t.Errorf("examples per seat = %v, want %v", perSeat, want)
 		}
@@ -323,10 +322,7 @@ func TestDatasetDeterministic(t *testing.T) {
 	t.Run("any number of workers", func(t *testing.T) {
 		files := map[int][]byte{}
 		for _, workers := range []int{1, 4} {
-			opts := testOptions(t, "run", workers)
-			opts.testers = []string{"idle"}
-			config := testConfig(t)
-			config.dataset, config.datasetTurns = true, 3
+			opts, config := idleRun(t, workers)
 			if complete, err := runWith(ctx, opts, config, io.Discard); err != nil || !complete {
 				t.Fatalf("%d workers: complete = %v, err = %v; want a complete run", workers, complete, err)
 			}
@@ -345,10 +341,7 @@ func TestDatasetDeterministic(t *testing.T) {
 	t.Run("a failed game", func(t *testing.T) {
 		// Seat 2's game fails and the other three complete, so there are
 		// examples a final file could wrongly be made from.
-		opts := testOptions(t, "run", 4)
-		opts.testers = []string{"idle"}
-		config := testConfig(t)
-		config.dataset, config.datasetTurns = true, 3
+		opts, config := idleRun(t, 4)
 		config.newTester = func(ctx context.Context, j job, _ *game.Game) (agent.Agent, error) {
 			if j.seat == 2 {
 				return failOnTurn{turn: 3}, nil
@@ -366,6 +359,100 @@ func TestDatasetDeterministic(t *testing.T) {
 			t.Errorf("looking for examples.jsonl: err = %v, want it not to exist", err)
 		}
 	})
+}
+
+// TestDatasetManifest checks manifest.json: after a complete run it must
+// describe that run and its file, and a run that didn't complete must not
+// have one.
+func TestDatasetManifest(t *testing.T) {
+	t.Run("a complete run", func(t *testing.T) {
+		ctx := context.Background()
+		opts, config := idleRun(t, 4)
+		if complete, err := runWith(ctx, opts, config, io.Discard); err != nil || !complete {
+			t.Fatalf("complete = %v, err = %v; want a complete run", complete, err)
+		}
+		examples, err := os.ReadFile(filepath.Join(opts.out, "examples.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, err := os.ReadFile(filepath.Join(opts.out, "manifest.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got manifest
+		if err := json.Unmarshal(text, &got); err != nil {
+			t.Fatal(err)
+		}
+
+		// Play the same four games again to count their forced holds.
+		forcedHolds := 0
+		for seat := range players {
+			forcedHolds += playGame(ctx, config, job{tester: specTester, seed: opts.seedStart, seat: seat}).forcedHolds
+		}
+		if forcedHolds == 0 {
+			t.Fatal("no game had a forced hold; this test needs some to count")
+		}
+		want := manifest{
+			Command: os.Args, Commit: buildCommit(), GoVersion: runtime.Version(),
+			Platform: runtime.GOOS + "/" + runtime.GOARCH, Generator: "generator-v2-4p",
+			Teacher: "idle-v1", Opponent: defaultOpponent,
+			SeedStart: opts.seedStart, Seeds: opts.seeds, BoardFormat: "board-text-v1",
+			TurnsPerSeatGame: config.datasetTurns, TurnHash: "sha256", TurnHashInput: "seed/seat/turn",
+			ForcedHolds: forcedHolds, Examples: bytes.Count(examples, []byte("\n")),
+			ExamplesSHA256: fmt.Sprintf("%x", sha256.Sum256(examples)),
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("manifest:\n%+v\nwant:\n%+v", got, want)
+		}
+	})
+
+	// One worker plays the seats in order. Seats 0 and 1 complete, and then
+	// seat 2 ends the run early, so there are examples a manifest could
+	// wrongly describe.
+	for _, test := range []struct {
+		name      string
+		cancelled bool
+	}{
+		{name: "a cancelled run", cancelled: true},
+		{name: "a run with a failed game", cancelled: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			opts, config := idleRun(t, 1)
+			config.newTester = func(ctx context.Context, j job, _ *game.Game) (agent.Agent, error) {
+				if j.seat == 2 {
+					if !test.cancelled {
+						return failOnTurn{turn: 3}, nil
+					}
+					cancel()
+				}
+				return agent.IdleFactory{}.New(ctx, agent.AgentInit{PlayerID: j.seat})
+			}
+			if complete, err := runWith(ctx, opts, config, io.Discard); err != nil || complete {
+				t.Fatalf("complete = %v, err = %v; want an incomplete run and no error", complete, err)
+			}
+			partial, err := os.ReadFile(filepath.Join(opts.out, "examples.partial.jsonl"))
+			if err != nil || len(partial) == 0 {
+				t.Fatalf("partial file has %d bytes, err = %v; want some examples", len(partial), err)
+			}
+			if _, err := os.Stat(filepath.Join(opts.out, "manifest.json")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("looking for manifest.json: err = %v, want it not to exist", err)
+			}
+		})
+	}
+}
+
+// idleRun sets up a short dataset run: the idle bot plays one seed from each
+// of the four seats, and up to three turns of each game are saved.
+func idleRun(t *testing.T, workers int) (options, matchConfig) {
+	t.Helper()
+	opts := testOptions(t, "run", workers)
+	opts.testers = []string{specTester}
+	config := testConfig(t)
+	config.tester = agent.IdleFactory{}
+	config.dataset, config.datasetTurns = true, 3
+	return opts, config
 }
 
 // fullDisk is a file that can't be written to.

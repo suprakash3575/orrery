@@ -439,17 +439,8 @@ func runWith(ctx context.Context, opts options, config matchConfig, console io.W
 	// missing, it couldn't be rebuilt to match. It comes after the
 	// summaries, so a failure here doesn't lose them.
 	if data != nil && complete {
-		// Closing comes first, so that an error in the last write shows up
-		// before the file is read back.
-		if err := partial.Close(); err != nil {
+		if err := finishDataset(opts.out, partial, data, config, meta, records); err != nil {
 			return false, fmt.Errorf("finish dataset: %w", err)
-		}
-		written, err := sortExamples(partial.Name(), filepath.Join(opts.out, "examples.jsonl"))
-		if err != nil {
-			return false, fmt.Errorf("finish dataset: %w", err)
-		}
-		if written != data.picked {
-			return false, fmt.Errorf("finish dataset: the games handed over %d examples, but the file has %d", data.picked, written)
 		}
 	}
 	fmt.Fprintf(console, "opponentcheck: %s; verdict: %s\nresults: %s\n", meta.Status, decision, opts.out)
