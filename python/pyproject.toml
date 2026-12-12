@@ -22,6 +22,12 @@ dependencies = [
 analysis = [
     "matplotlib>=3.8,<4",
 ]
+# Tokenizer for the LLM dataset check and the LLM trainer. Not installed by
+# default, so PPO training machines stay lean; run `uv sync --group llm` or
+# `uv run --group llm ...` to include it. uv.lock pins the exact versions.
+llm = [
+    "transformers>=5.27,<6",
+]
 dev = [
     "pytest>=8.3,<9",
 ]
