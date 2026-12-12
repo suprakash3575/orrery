@@ -66,9 +66,9 @@ class CannotStart(Exception):
 
 @dataclass
 class Failures:
-    """Every problem the check finds, collected by all the stages.
+    """Every problem the check finds, collected by all its functions.
 
-    The stages keep going after a problem, so one run lists as many problems
+    The check keeps going after a problem, so one run lists as many problems
     as it can instead of stopping at the first.
     """
 
@@ -120,7 +120,7 @@ class GameRecord:
     status: str | None
     # finish_turn is the turn number after the game's last turn: the game's
     # first turn is 0, so its last is finish_turn - 1. None if the record has
-    # no whole-number value for it; stage 4 reports that.
+    # no whole-number value for it; find_game_record reports that.
     finish_turn: int | None
 
 
@@ -150,7 +150,7 @@ class Example:
 
 
 # GamesBySeat maps each seat-game to every record found for it. A correct run
-# has exactly one record per key; stage 4 reports any other number.
+# has exactly one record per key; find_game_record reports any other number.
 GamesBySeat = dict[SeatGame, list[GameRecord]]
 
 
@@ -185,42 +185,42 @@ def check_dataset(run_dir: Path, split: str, tokenizer: Any, config_path: Path) 
 
     failures = Failures()
 
-    # Stage 1: read the manifest, the game records and the split's range.
-    # Anything unreadable here stops the check before a report exists.
+    # Read the manifest, the game records and the split's range. Anything
+    # unreadable here stops the check before a report exists.
     inputs = read_inputs(run_dir, split, config_path)
 
-    # Stage 2: check the manifest itself. It returns the run's own seed range,
-    # or None if the manifest is wrong. Examples cannot be judged against a
-    # wrong range, so stage 4 is then skipped.
+    # Check the manifest itself. It returns the run's own seed range, or None
+    # if the manifest is wrong. Examples cannot be judged against a wrong
+    # range, so read_examples is then skipped.
     run_range = check_manifest(inputs, failures)
 
-    # Stage 3: index the game records by (seed, seat), so each example can
-    # find its game in one lookup.
+    # Index the game records by (seed, seat), so each example can find its
+    # game in one lookup.
     games_by_seat = index_games(inputs.games)
 
-    # Stage 4: one pass over examples.jsonl. It hashes and counts the lines,
-    # checks every example, and counts each one's tokens.
+    # One pass over examples.jsonl. It hashes and counts the lines, checks
+    # every example, and counts each one's tokens.
     stats = ExampleStats()
     if run_range is not None:
         stats = read_examples(run_dir, inputs, run_range, games_by_seat, tokenizer, failures)
 
-    # Stage 5: the file read in stage 4 must be the one the manifest
-    # describes: same number of lines, same SHA-256. Skipped with stage 4.
+    # The file just read must be the one the manifest describes: same number
+    # of lines, same SHA-256. Skipped when read_examples was.
     if run_range is not None:
         compare_with_manifest(inputs.manifest, stats, failures)
 
-    # Stage 6: build the report from everything above, then write it, even
-    # when a check failed, so the reasons can be read later.
+    # Build the report from everything above, then write it, even when a
+    # check failed, so the reasons can be read later.
     report = build_report(split, inputs, stats, failures)
     write_report(run_dir, report)
     return report
 
 
 def read_inputs(run_dir: Path, split: str, config_path: Path) -> RunInputs:
-    """Stage 1: read the manifest, the game records and the split's range.
+    """Read the manifest, the game records and the split's range.
 
     This only asks "can it be read?". Whether the contents are right is for
-    the later stages, whose problems go into the report.
+    the later checks, whose problems go into the report.
     """
 
     # The split's seed range. The loader reads and validates the whole
@@ -240,7 +240,7 @@ def read_inputs(run_dir: Path, split: str, config_path: Path) -> RunInputs:
 
     games = read_game_records(run_dir / GAMES_FILE)
 
-    # examples.jsonl is opened only in stage 4, but without it there is
+    # examples.jsonl is opened only by read_examples, but without it there is
     # nothing to check, so find that out now.
     if not (run_dir / EXAMPLES_FILE).is_file():
         raise CannotStart(f"{EXAMPLES_FILE} is missing: {run_dir / EXAMPLES_FILE}")
@@ -271,9 +271,9 @@ def read_game_records(path: Path) -> list[dict[str, Any]]:
 
 
 def check_manifest(inputs: RunInputs, failures: Failures) -> SeedRange | None:
-    """Stage 2: check the manifest; return the run's seed range if it is valid.
+    """Check the manifest; return the run's seed range if it is valid.
 
-    Returns None if anything is wrong. The later stages compare every example
+    Returns None if anything is wrong. The later checks compare every example
     with the manifest's range, opponent and hash, so a wrong manifest would
     make all of those comparisons meaningless; they are skipped instead.
     """
@@ -281,7 +281,7 @@ def check_manifest(inputs: RunInputs, failures: Failures) -> SeedRange | None:
     manifest = inputs.manifest
     problems_before = failures.count
 
-    # The fields the later stages rely on, with the type each must have.
+    # The fields the later checks rely on, with the type each must have.
     for name in ("seed_start", "seeds", "examples"):
         if name not in manifest:
             failures.add(f"{MANIFEST_FILE}: {name} is missing")
@@ -341,15 +341,15 @@ def format_range(seed_range: SeedRange) -> str:
 
 
 def index_games(games: list[dict[str, Any]]) -> GamesBySeat:
-    """Stage 3: map each (seed, seat) to its game records.
+    """Map each (seed, seat) to its game records.
 
     Each key holds a list, not one record: a correct run has exactly one
-    record per seat-game, and a list lets stage 4 notice a second one instead
-    of letting it silently replace the first.
+    record per seat-game, and a list lets find_game_record notice a second
+    one instead of letting it silently replace the first.
 
-    This stage judges nothing. A record without a whole-number seed and seat
-    cannot be placed, so it is left out; an example that needed it then
-    finds no record and fails in stage 4. The split check reads every record
+    This function judges nothing. A record without a whole-number seed and
+    seat cannot be placed, so it is left out; an example that needed it then
+    finds no record and fails in find_game_record. The split check reads every record
     when it checks that the games are complete.
     """
 
@@ -359,7 +359,7 @@ def index_games(games: list[dict[str, Any]]) -> GamesBySeat:
         if not (is_whole_number(seed) and is_whole_number(seat)):
             continue
         # Keep only the fields the check uses. A value of the wrong type
-        # becomes None, so stage 4 can report it against the example.
+        # becomes None, so find_game_record can report it against the example.
         status = record.get("status")
         finish_turn = record.get("finish_turn")
         game = GameRecord(
@@ -378,11 +378,12 @@ def read_examples(
     tokenizer: Any,
     failures: Failures,
 ) -> ExampleStats:
-    """Stage 4: go through examples.jsonl once, checking and measuring.
+    """Go through examples.jsonl once, checking and measuring.
 
     For every line of the file it does three things:
     1. Adds the line to the file's fingerprint (SHA-256) and line count, so
-       stage 5 can confirm this is the file the manifest describes.
+       compare_with_manifest can confirm this is the file the manifest
+       describes.
     2. Reads the line as an example (parse_example) and checks it
        (check_example). Problems go into failures.
     3. Adds the example's numbers to the returned stats: its token count,
@@ -496,7 +497,7 @@ def check_example(
     if example.format != BOARD_FORMAT:
         failures.add(f"{name}: format is {example.format!r}, not {BOARD_FORMAT!r}")
 
-    # The leak check. Stage 2 confirmed the run's range lies inside the
+    # The leak check. check_manifest confirmed the run's range lies inside the
     # split, so a seed outside the split is outside the run's range too. Only
     # the split message is given then: a seed from the other split is a leak,
     # the more serious of the two problems.
@@ -604,13 +605,13 @@ def compare_with_manifest(manifest: dict[str, Any], stats: ExampleStats, failure
 
 
 def build_report(split: str, inputs: RunInputs, stats: ExampleStats, failures: Failures) -> dict[str, Any]:
-    """Stage 6a: put the report together."""
+    """Put the report together."""
 
     raise NotImplementedError("6.4 step 8")
 
 
 def write_report(run_dir: Path, report: dict[str, Any]) -> None:
-    """Stage 6b: write check-report.json and check-report.md."""
+    """Write check-report.json and check-report.md."""
 
     raise NotImplementedError("6.4 step 9")
 
