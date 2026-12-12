@@ -581,9 +581,26 @@ def find_game_record(example: Example, games_by_seat: GamesBySeat, failures: Fai
 
 
 def compare_with_manifest(manifest: dict[str, Any], stats: ExampleStats, failures: Failures) -> None:
-    """Stage 5: the examples file must match the manifest's count and hash."""
+    """Confirm examples.jsonl is the file the manifest describes.
 
-    raise NotImplementedError("6.4 step 7")
+    opponentcheck writes the manifest last, recording the finished file's
+    number of lines (examples) and fingerprint (examples_sha256). If the file
+    on disk gives different values, it was cut short, added to, or replaced
+    after the run, and the manifest's settings no longer describe it.
+
+    Example: a file with one line removed records
+        examples.jsonl has 799 lines, but the manifest says 800
+
+    Only called after check_manifest passed, so both manifest fields exist
+    and have the right type.
+    """
+
+    if stats.lines != manifest["examples"]:
+        failures.add(f"{EXAMPLES_FILE} has {stats.lines} lines, but the manifest says {manifest['examples']}")
+    if stats.sha256 != manifest["examples_sha256"]:
+        failures.add(
+            f"{EXAMPLES_FILE} SHA-256 is {stats.sha256}, but the manifest says {manifest['examples_sha256']}"
+        )
 
 
 def build_report(split: str, inputs: RunInputs, stats: ExampleStats, failures: Failures) -> dict[str, Any]:
