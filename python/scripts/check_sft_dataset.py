@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass, field
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -29,6 +30,8 @@ from typing import Any, NamedTuple, Sequence
 
 from orrery.config import SeedRange, load_run_config
 from orrery.jsonio import read_json_object
+from orrery.llm.sequence import build_training_sequence
+from orrery.llm.tokenizer import TOKEN_LIMIT
 from orrery.paths import REPOSITORY_ROOT
 
 # DEFAULT_CONFIG is the run config whose training_seeds and validation_seeds
@@ -92,6 +95,8 @@ class RunInputs:
     manifest: dict[str, Any]
     # games holds the records of games.jsonl, one per seat-game, in file order.
     games: list[dict[str, Any]]
+    # split is the requested split's name, "train" or "validation".
+    split: str
     # split_range is the requested split's seed range, from the run config.
     split_range: SeedRange
 
@@ -117,6 +122,31 @@ class GameRecord:
     # first turn is 0, so its last is finish_turn - 1. None if the record has
     # no whole-number value for it; stage 4 reports that.
     finish_turn: int | None
+
+
+@dataclass(frozen=True)
+class Example:
+    """One line of examples.jsonl, once its fields are known to be usable."""
+
+    # seed, seat and turn say where the example comes from: the map, the
+    # tested bot's seat, and the turn number (the game's first turn is 0).
+    seed: int
+    seat: int
+    turn: int
+    # lineup is who the bot played against, in canonical form; it must equal
+    # the manifest's opponent.
+    lineup: str
+    # format names the board text version; it must equal BOARD_FORMAT.
+    format: str
+    # board is the board as text, and move the bot's move as text, such as
+    # "3>7 11" or "hold". Together they make the training sequence.
+    board: str
+    move: str
+
+    def name(self) -> str:
+        """Name the example in a failure message, e.g. "seed 15 (seat 2, turn 88)"."""
+
+        return f"seed {self.seed} (seat {self.seat}, turn {self.turn})"
 
 
 # GamesBySeat maps each seat-game to every record found for it. A correct run
@@ -215,7 +245,7 @@ def read_inputs(run_dir: Path, split: str, config_path: Path) -> RunInputs:
     if not (run_dir / EXAMPLES_FILE).is_file():
         raise CannotStart(f"{EXAMPLES_FILE} is missing: {run_dir / EXAMPLES_FILE}")
 
-    return RunInputs(manifest=manifest, games=games, split_range=split_range)
+    return RunInputs(manifest=manifest, games=games, split=split, split_range=split_range)
 
 
 def read_game_records(path: Path) -> list[dict[str, Any]]:
@@ -283,7 +313,7 @@ def check_manifest(inputs: RunInputs, failures: Failures) -> SeedRange | None:
     if run_range.start < split_range.start or run_range.end > split_range.end:
         failures.add(
             f"run's seeds {format_range(run_range)} are not all inside the "
-            f"split {format_range(split_range)}"
+            f"{inputs.split} split {format_range(split_range)}"
         )
 
     if manifest["board_format"] != BOARD_FORMAT:
@@ -348,9 +378,206 @@ def read_examples(
     tokenizer: Any,
     failures: Failures,
 ) -> ExampleStats:
-    """Stage 4: check every example and measure the file in one pass."""
+    """Stage 4: go through examples.jsonl once, checking and measuring.
 
-    raise NotImplementedError("6.4 step 6")
+    For every line of the file it does three things:
+    1. Adds the line to the file's fingerprint (SHA-256) and line count, so
+       stage 5 can confirm this is the file the manifest describes.
+    2. Reads the line as an example (parse_example) and checks it
+       (check_example). Problems go into failures.
+    3. Adds the example's numbers to the returned stats: its token count,
+       whether it is a hold, and which third of its game it is from.
+
+    The file is read one line at a time, never whole, so even a large run
+    needs little memory. Lines are read as raw bytes, newline included,
+    because the fingerprint must cover the file's exact bytes.
+
+    Returns the stats for the whole file.
+    """
+
+    stats = ExampleStats()
+    digest = hashlib.sha256()
+    with (run_dir / EXAMPLES_FILE).open("rb") as source:
+        # Line numbers start at 1, as an editor shows them.
+        for number, raw in enumerate(source, start=1):
+            digest.update(raw)
+            stats.lines += 1
+            example = parse_example(raw, number, failures)
+            # A line that cannot be read as an example has nothing reliable
+            # left to check; move on to the next line.
+            if example is not None:
+                check_example(example, inputs, run_range, games_by_seat, tokenizer, failures, stats)
+    stats.sha256 = digest.hexdigest()
+    return stats
+
+
+def parse_example(raw: bytes, number: int, failures: Failures) -> Example | None:
+    """Turn one line of examples.jsonl into an Example.
+
+    raw is the line's bytes, and number its line number (the first line is 1).
+
+    Returns the Example if the line is a JSON object with every field present
+    and of the right type: seed, seat and turn whole numbers; lineup, format,
+    board and move text. Otherwise it records one failure for the line and
+    returns None, and the line is not checked further.
+
+    Example: the line {"seed": 3} records
+        examples.jsonl line 4: seat is missing; turn is missing; ...
+    Such problems are named by line number, not by seed, seat and turn,
+    because those may be the very fields that are missing.
+    """
+
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        # ValueError covers both bad JSON and bytes that are not UTF-8 text.
+        failures.add(f"{EXAMPLES_FILE} line {number} is not valid JSON")
+        return None
+    if not isinstance(value, dict):
+        failures.add(f"{EXAMPLES_FILE} line {number} is not a JSON object")
+        return None
+
+    problems: list[str] = []
+    for name in ("seed", "seat", "turn"):
+        if name not in value:
+            problems.append(f"{name} is missing")
+        elif not is_whole_number(value[name]):
+            problems.append(f"{name} must be a whole number, not {value[name]!r}")
+    for name in ("lineup", "format", "board", "move"):
+        if name not in value:
+            problems.append(f"{name} is missing")
+        elif not isinstance(value[name], str):
+            problems.append(f"{name} must be text, not {value[name]!r}")
+    if problems:
+        failures.add(f"{EXAMPLES_FILE} line {number}: " + "; ".join(problems))
+        return None
+
+    return Example(
+        seed=value["seed"],
+        seat=value["seat"],
+        turn=value["turn"],
+        lineup=value["lineup"],
+        format=value["format"],
+        board=value["board"],
+        move=value["move"],
+    )
+
+
+def check_example(
+    example: Example,
+    inputs: RunInputs,
+    run_range: SeedRange,
+    games_by_seat: GamesBySeat,
+    tokenizer: Any,
+    failures: Failures,
+    stats: ExampleStats,
+) -> None:
+    """Check one example, then add its numbers to stats.
+
+    The checks, each recording a failure named after the example, such as
+    "seed 15 (seat 2, turn 88) is outside this run's range [0, 10)":
+    - its board format is BOARD_FORMAT;
+    - its seed is inside the split, and inside this run's own seed range;
+    - its lineup equals the manifest's opponent;
+    - it came from exactly one completed game, during that game
+      (find_game_record);
+    - its full training sequence is at most TOKEN_LIMIT tokens.
+
+    Checks that do not depend on each other all run, so one run of the check
+    lists every problem. A check that would be meaningless after an earlier
+    failure is skipped; the comments below say where.
+
+    Then it adds to stats: the token count, whether the move is a hold, and
+    which third of its game the turn falls in.
+    """
+
+    name = example.name()
+
+    if example.format != BOARD_FORMAT:
+        failures.add(f"{name}: format is {example.format!r}, not {BOARD_FORMAT!r}")
+
+    # The leak check. Stage 2 confirmed the run's range lies inside the
+    # split, so a seed outside the split is outside the run's range too. Only
+    # the split message is given then: a seed from the other split is a leak,
+    # the more serious of the two problems.
+    split_range = inputs.split_range
+    in_run = run_range.start <= example.seed < run_range.end
+    if not split_range.start <= example.seed < split_range.end:
+        failures.add(f"{name} is outside the {inputs.split} split {format_range(split_range)}")
+    elif not in_run:
+        failures.add(f"{name} is outside this run's range {format_range(run_range)}")
+
+    # Both strings come from the same canonical lineup in Go, so any
+    # difference means the example belongs to another run.
+    if example.lineup != inputs.manifest["opponent"]:
+        failures.add(
+            f"{name}: lineup {example.lineup!r} differs from the manifest's "
+            f"opponent {inputs.manifest['opponent']!r}"
+        )
+
+    # Skipped for a seed outside the run: the run never played it, so it has
+    # no game record, and looking would only report the same problem again.
+    finish_turn = find_game_record(example, games_by_seat, failures) if in_run else None
+
+    # The length check runs even if a check above failed, so an example that
+    # is too long is always reported, whatever else is wrong with it.
+    sequence = build_training_sequence(tokenizer, example.board, example.move)
+    tokens = len(sequence.input_ids)
+    if tokens > TOKEN_LIMIT:
+        failures.add(f"{name} is {tokens:,} tokens, over the {TOKEN_LIMIT:,} limit")
+
+    stats.token_counts.append(tokens)
+    if example.move == "hold":
+        stats.holds += 1
+    # The third of its game: 0 early, 1 middle, 2 late. For example, in a
+    # game whose finish_turn is 30, turn 10 is (3 * 10) // 30 = 1, middle.
+    # Skipped when find_game_record found no usable game: no finish_turn.
+    if finish_turn is not None:
+        stats.by_third[(3 * example.turn) // finish_turn] += 1
+
+
+def find_game_record(example: Example, games_by_seat: GamesBySeat, failures: Failures) -> int | None:
+    """Find the game the example came from, and return that game's finish_turn.
+
+    Every example is one turn of one seat-game, and games.jsonl has one
+    record for each seat-game. This looks up the record for the example's
+    (seed, seat) and checks that the example really belongs to it.
+
+    Returns the game's finish_turn, used to place the example in a third of
+    its game, only if all of these hold:
+    - there is exactly one record for (seed, seat);
+    - that game completed;
+    - the record has a whole-number finish_turn;
+    - the example's turn is one of the game's turns.
+    Otherwise it records which one failed and returns None.
+
+    Example: an example at turn 140 from a game with finish_turn 139 records
+        seed 3 (seat 1, turn 140): turn 140 is not inside its game's turns [0, 139)
+    """
+
+    name = example.name()
+    records = games_by_seat.get(SeatGame(example.seed, example.seat), [])
+    if not records:
+        failures.add(f"{name} has no game record")
+        return None
+    if len(records) > 1:
+        failures.add(f"{name} has {len(records)} game records, not one")
+        return None
+
+    record = records[0]
+    if record.status != "completed":
+        failures.add(f"{name}: its game is {record.status!r}, not completed")
+        return None
+    if record.finish_turn is None:
+        failures.add(f"{name}: its game record has no whole-number finish_turn")
+        return None
+    # An example's turn is numbered before that turn is played, and
+    # finish_turn after the last one, so the game's turns are
+    # [0, finish_turn): the last one is finish_turn - 1.
+    if not 0 <= example.turn < record.finish_turn:
+        failures.add(f"{name}: turn {example.turn} is not inside its game's turns [0, {record.finish_turn})")
+        return None
+    return record.finish_turn
 
 
 def compare_with_manifest(manifest: dict[str, Any], stats: ExampleStats, failures: Failures) -> None:
