@@ -40,7 +40,10 @@ from scripts.check_sft_dataset import (
     CannotStart,
     Failures,
     RunInputs,
+    SeatGame,
     check_manifest,
+    format_range,
+    index_games,
     read_inputs,
 )
 
@@ -87,6 +90,11 @@ GAME_MIX = (
 # WEIGHT_TOTAL is what the game mix's weights add up to: 30.
 WEIGHT_TOTAL = sum(lineup.weight for lineup in GAME_MIX)
 
+# SEAT_COUNT is the number of seats in every dataset game. opponentcheck plays
+# each seed once from every seat, numbered 0 to SEAT_COUNT - 1, so each seed
+# must have one game record per seat.
+SEAT_COUNT = 4
+
 # The files this check writes into the --out directory.
 SPLIT_REPORT_JSON_FILE = "split-report.json"
 SPLIT_REPORT_MARKDOWN_FILE = "split-report.md"
@@ -124,13 +132,18 @@ def check_split(run_dirs: list[Path], split: str, out_dir: Path, config_path: Pa
     # Match each run to its game-mix lineup: exactly one run per lineup.
     runs_by_lineup = check_lineups(runs, failures)
 
+    # No two runs may share a seed. (read_runs has already checked that each
+    # run's seeds lie inside the split.)
+    check_seed_overlaps(runs, failures)
+
+    # Every seed in each run's range was played to the end from every seat.
+    check_complete_games(runs, failures)
+
     # The functions still to come, in order:
-    # - check the seed ranges lie inside the split and do not overlap;
-    # - check every seed has one completed game per seat;
     # - check each check-report.json is current, and take its token counts;
     # - work out each lineup's planned and actual shares;
     # - write split-report.json and split-report.md into out_dir.
-    raise NotImplementedError("6.5 step 4")
+    raise NotImplementedError("6.5 step 6")
 
 
 def read_runs(run_dirs: list[Path], split: str, config_path: Path, failures: Failures) -> list[RunDirectory]:
@@ -214,6 +227,125 @@ def check_lineups(runs: list[RunDirectory], failures: Failures) -> dict[str, Run
         else:
             runs_by_lineup[lineup.name] = matched[0]
     return runs_by_lineup
+
+
+def check_seed_overlaps(runs: list[RunDirectory], failures: Failures) -> None:
+    """Check that no two runs share a seed.
+
+    Each seed is one map. If two runs both played it, that map's boards are
+    in the dataset twice, under two lineups. Each run looks correct on its
+    own, so only a check across runs can see this.
+
+    Every pair of runs is compared, in command-line order, and each pair
+    that shares seeds records one failure, naming the shared seeds:
+        runs/o2/train/v2-r-r [10, 24) and runs/o2/train/r-v2-r [20, 33) share seeds [20, 24)
+
+    Two kinds of run are skipped, because another function has already
+    reported them and a second message would only repeat it:
+    - a run with no seed range: its manifest is wrong, so read_runs could
+      not work out its seeds;
+    - the same directory given twice on the command line: it would "share"
+      every seed with itself, and check_lineups has already reported it as
+      a lineup with 2 run directories.
+    """
+
+    with_range = [run for run in runs if run.seed_range is not None]
+    # Every pair, not only neighbours after sorting: a long range can contain
+    # several shorter ones, and each of those pairs must be reported. With one
+    # run per lineup there are only a handful of pairs.
+    for index, first in enumerate(with_range):
+        for second in with_range[index + 1 :]:
+            if first.path == second.path:
+                continue
+            a, b = first.seed_range, second.seed_range
+            # Two ranges share seeds when both are true:
+            # - a starts before b ends, and
+            # - b starts before a ends.
+            # If either is false, one range ends before the other starts.
+            # Examples, with a = [10, 24):
+            # - b = [20, 33): 10 < 33 and 20 < 24, so they share 20 to 23;
+            # - b = [30, 40): 30 < 24 is false, so b starts after a ends;
+            # - b = [24, 37): 24 < 24 is false. They only touch: a range
+            #   leaves out its end, so seed 24 is in b but not in a.
+            if a.start < b.end and b.start < a.end:
+                shared = SeedRange(max(a.start, b.start), min(a.end, b.end))
+                failures.add(
+                    f"{first.path} {format_range(a)} and {second.path} {format_range(b)} "
+                    f"share seeds {format_range(shared)}"
+                )
+
+
+def check_complete_games(runs: list[RunDirectory], failures: Failures) -> None:
+    """Check that every seed in each run's range has one completed game per seat.
+
+    opponentcheck plays each seed once from every seat and writes one
+    games.jsonl record per seat-game. Seeing all four seat numbers is not
+    enough: opponentcheck writes failed games there too, so each record must
+    also say "completed". Without this, a seed whose game crashed part-way
+    would still count towards its lineup's share of seeds.
+
+    Each problem records one failure, naming the run and the seed:
+        runs/o2/train/v2 seed 12: seat 3 has no game record
+        runs/o2/train/v2 seed 12: seat 1 has 2 game records
+        runs/o2/train/v2 seed 12: seat 2's game is 'failed', not completed
+    and, for records that are not a seat-game of this run:
+        runs/o2/train/v2: 1 game record has no whole-number seed and seat
+        runs/o2/train/v2: game record for seed 40, seat 0 is outside this run's seeds [0, 10) or seats 0 to 3
+
+    A run with no seed range is skipped: its manifest is wrong, and
+    read_runs has already reported it. A directory given twice on the
+    command line is checked once, so its problems are not listed twice.
+    """
+
+    checked: set[Path] = set()
+    for run in runs:
+        if run.seed_range is None or run.path in checked:
+            continue
+        checked.add(run.path)
+        seed_range = run.seed_range
+
+        # Group the game records by (seed, seat). index_games is the dataset
+        # check's own function, so both checks read the records the same way.
+        # Each (seed, seat) holds a list, not one record: if a seat-game was
+        # recorded twice, the list keeps both, and the loop below reports it.
+        games_by_seat = index_games(run.inputs.games)
+
+        # index_games skips any record without a whole-number seed and seat,
+        # because it can't tell which seat-game the record belongs to. Count
+        # the skipped records here, so they are reported, not lost. Example:
+        # 10 records in the file, 9 in the lookup, so 1 was skipped.
+        #
+        # placed is how many records made it into the lookup. Each
+        # (seed, seat) holds a list of records, usually just one, so add up
+        # the lengths of all the lists. Example: three seat-games with 1, 1
+        # and 2 records (one seat recorded twice) give 1 + 1 + 2 = 4.
+        placed = sum(len(records) for records in games_by_seat.values())
+        unplaced = len(run.inputs.games) - placed
+        if unplaced:
+            noun = "record has" if unplaced == 1 else "records have"
+            failures.add(f"{run.path}: {unplaced} game {noun} no whole-number seed and seat")
+
+        # A record for a seat-game this run never had means games.jsonl does
+        # not belong with this manifest. Sorted, so the failures come out in
+        # the same order every time.
+        for key in sorted(games_by_seat):
+            if key.seed not in range(seed_range.start, seed_range.end) or key.seat not in range(SEAT_COUNT):
+                failures.add(
+                    f"{run.path}: game record for seed {key.seed}, seat {key.seat} is outside "
+                    f"this run's seeds {format_range(seed_range)} or seats 0 to {SEAT_COUNT - 1}"
+                )
+
+        # Every seat-game of the run: each seed in order, each seat in order.
+        for seed in range(seed_range.start, seed_range.end):
+            for seat in range(SEAT_COUNT):
+                records = games_by_seat.get(SeatGame(seed, seat), [])
+                where = f"{run.path} seed {seed}"
+                if not records:
+                    failures.add(f"{where}: seat {seat} has no game record")
+                elif len(records) > 1:
+                    failures.add(f"{where}: seat {seat} has {len(records)} game records")
+                elif records[0].status != "completed":
+                    failures.add(f"{where}: seat {seat}'s game is {records[0].status!r}, not completed")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
