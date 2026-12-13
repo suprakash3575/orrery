@@ -30,7 +30,7 @@ from pathlib import Path
 import sys
 from typing import NamedTuple, Sequence
 
-from orrery.config import SeedRange
+from orrery.config import HEURISTIC_V2_OPPONENT, LINEUP_SEPARATOR, RANDOM_V1_OPPONENT, SeedRange
 from orrery.jsonio import read_json_object
 
 # The values the dataset check counts tokens with today. Importing these
@@ -57,31 +57,85 @@ from scripts.check_sft_dataset import (
     read_inputs,
 )
 
-# The opponent bots of the game mix, each in Go's canonical form: the agent
-# type, then its settings sorted by name. That is how opponentcheck writes them
-# into a manifest's opponent field, so they can be compared as plain text.
-HEURISTIC_V2 = "heuristic-v2:candidates=4,enemy_bonus=1,margin=0.1"
+@dataclass(frozen=True)
+class Bot:
+    """One opponent bot of the game mix."""
+
+    # short_name labels the bot in failure messages and the report, such as
+    # "v2": the full spec is too long to read there.
+    short_name: str
+    # spec is the bot in Go's canonical form: the agent type, then its
+    # settings sorted by name. That is how opponentcheck writes it into a
+    # manifest's opponent field, so the two can be compared as plain text.
+    spec: str
+
+
+# The three bots the game mix uses. Their specs come from orrery.config where
+# it already has them, so the project spells each bot one way.
+V2 = Bot(short_name="v2", spec=HEURISTIC_V2_OPPONENT)
 # The same bot, but making a random move instead on half of its turns.
-HEURISTIC_V2_EPSILON = "heuristic-v2:candidates=4,enemy_bonus=1,epsilon=0.5,margin=0.1"
-RANDOM_V1 = "random-v1:launch_probability=0.3,max_fraction=0.8,min_fraction=0.2"
+V2_EPSILON = Bot(short_name="v2-epsilon", spec="heuristic-v2:candidates=4,enemy_bonus=1,epsilon=0.5,margin=0.1")
+RANDOM = Bot(short_name="random", spec=RANDOM_V1_OPPONENT)
 
 
-class Lineup(NamedTuple):
-    """One lineup of the game mix: who the teacher plays against, and how much."""
+@dataclass(frozen=True)
+class Lineup:
+    """One lineup of the game mix: who sits where around the teacher, and how much.
 
-    # name is a short label for failure messages and the report, such as
-    # "random|v2|random": the full opponent text is too long to read there.
-    name: str
-    # opponent is the run manifest's opponent field for this lineup. A lineup
-    # with three different seats is the three bots joined by "|", in the order
-    # clockwise, opposite, counter-clockwise of the teacher's seat. A lineup
-    # with the same bot in all three seats is that bot's text once: Go records
-    # it that way.
-    opponent: str
+    The teacher is always standard heuristic-v2. Its three opponents are named
+    by where they sit, seen from the teacher's seat, the same way opponentcheck
+    seats them. Example: in
+
+        Lineup(clockwise=V2, opposite=RANDOM, counter_clockwise=RANDOM, weight=4)
+
+    the strong bot always sits clockwise of the teacher, and two random bots
+    take the other seats. Its name is "v2|random|random", and its opponent text
+    is the three specs joined the same way.
+    """
+
+    # The bots in the three opponent seats, clockwise, opposite and
+    # counter-clockwise of the teacher.
+    clockwise: Bot
+    opposite: Bot
+    counter_clockwise: Bot
     # weight is this lineup's share of the split's seeds, out of
     # WEIGHT_TOTAL. Shares stay whole-number weights, never percentages, so
     # no share is ever rounded.
     weight: int
+
+    @property
+    def seats(self) -> tuple[Bot, Bot, Bot]:
+        """The three opponent bots, in seat order: clockwise, opposite, counter-clockwise."""
+
+        return (self.clockwise, self.opposite, self.counter_clockwise)
+
+    @property
+    def name(self) -> str:
+        """The short label, such as "v2|random|random", or "v2" for v2 in every seat."""
+
+        return self.join_seats([bot.short_name for bot in self.seats])
+
+    @property
+    def opponent(self) -> str:
+        """The text a run's manifest records as its opponent, to match runs by."""
+
+        return self.join_seats([bot.spec for bot in self.seats])
+
+    def join_seats(self, texts: list[str]) -> str:
+        """Join one text per seat the way Go records a lineup.
+
+        Go's Lineup.String (mlenv/lineup.go) has two cases:
+        - all three seats hold the same bot: that bot's text once, which
+          already means "this bot in every seat". V2 three times is "v2";
+        - otherwise: the three texts joined by "|", in seat order. V2 then
+          RANDOM twice is "v2|random|random".
+        name and opponent both use this one rule, so they can never
+        disagree about a lineup.
+        """
+
+        if self.clockwise == self.opposite == self.counter_clockwise:
+            return texts[0]
+        return LINEUP_SEPARATOR.join(texts)
 
 
 # GAME_MIX is the six opponent lineups the dataset is made from, each with its
@@ -89,12 +143,12 @@ class Lineup(NamedTuple):
 # directory. The strong bot is moved through all three seats in the middle
 # three lineups, so the model never learns that one seat is the dangerous one.
 GAME_MIX = (
-    Lineup("v2", HEURISTIC_V2, 3),
-    Lineup("v2|random|random", f"{HEURISTIC_V2}|{RANDOM_V1}|{RANDOM_V1}", 4),
-    Lineup("random|v2|random", f"{RANDOM_V1}|{HEURISTIC_V2}|{RANDOM_V1}", 4),
-    Lineup("random|random|v2", f"{RANDOM_V1}|{RANDOM_V1}|{HEURISTIC_V2}", 4),
-    Lineup("v2-epsilon", HEURISTIC_V2_EPSILON, 9),
-    Lineup("random", RANDOM_V1, 6),
+    Lineup(clockwise=V2, opposite=V2, counter_clockwise=V2, weight=3),
+    Lineup(clockwise=V2, opposite=RANDOM, counter_clockwise=RANDOM, weight=4),
+    Lineup(clockwise=RANDOM, opposite=V2, counter_clockwise=RANDOM, weight=4),
+    Lineup(clockwise=RANDOM, opposite=RANDOM, counter_clockwise=V2, weight=4),
+    Lineup(clockwise=V2_EPSILON, opposite=V2_EPSILON, counter_clockwise=V2_EPSILON, weight=9),
+    Lineup(clockwise=RANDOM, opposite=RANDOM, counter_clockwise=RANDOM, weight=6),
 )
 
 # WEIGHT_TOTAL is what the game mix's weights add up to: 30.
@@ -151,6 +205,45 @@ class RunTotals(NamedTuple):
     tokens: int
 
 
+@dataclass(frozen=True)
+class LineupShare:
+    """One row of the share table: how much of the split one lineup makes up.
+
+    The plan shares out seeds, but the model learns from examples and their
+    tokens. A seed can give many examples or few, and long boards or short
+    ones, so the three shares can differ. One row, with made-up numbers:
+
+        name                v2|random|random
+        weight              4             (out of 30)
+        planned_seed_share  0.1333        4 / 30
+        examples            1,040         from its check-report.json
+        example_share       0.13          1,040 / 8,000 examples in the split
+        tokens              1,900,000     from its check-report.json
+        token_share         0.1583        1,900,000 / 12,000,000 tokens in the split
+
+    Every share is a fraction from 0 to 1, so 0.13 means 13%. The report
+    turns them into percentages only when it writes them out.
+    """
+
+    # name is the lineup's short label from GAME_MIX, such as "v2|random|random".
+    name: str
+    # weight is the lineup's planned share of seeds, out of WEIGHT_TOTAL.
+    weight: int
+    # examples and tokens are the lineup's raw totals: its run's example
+    # count and the sum of its training-sequence lengths. They are kept so
+    # the training journal can record the real numbers, not only shares.
+    examples: int
+    tokens: int
+    # planned_seed_share is weight / WEIGHT_TOTAL: the share of the split's
+    # seeds the plan gave this lineup.
+    planned_seed_share: float
+    # example_share and token_share are this lineup's examples and tokens
+    # divided by the whole split's. Each is None when the split's total is
+    # 0, because a share of nothing has no value.
+    example_share: float | None
+    token_share: float | None
+
+
 def check_split(run_dirs: list[Path], split: str, out_dir: Path, config_path: Path) -> bool:
     """Check every run directory of one split together; return whether all passed.
 
@@ -178,10 +271,14 @@ def check_split(run_dirs: list[Path], split: str, out_dir: Path, config_path: Pa
     # but only from a report that still describes the run as it is now.
     run_totals = check_reports(runs, split, failures)
 
-    # The functions still to come, in order:
-    # - work out each lineup's planned and actual shares;
+    # Put each lineup's planned share of seeds next to its actual share of
+    # examples and of tokens. None when a lineup has no accepted run: the
+    # failures above already say why.
+    shares = work_out_shares(runs_by_lineup, run_totals)
+
+    # The function still to come:
     # - write split-report.json and split-report.md into out_dir.
-    raise NotImplementedError("6.5 step 7")
+    raise NotImplementedError("6.5 step 8")
 
 
 def read_runs(run_dirs: list[Path], split: str, config_path: Path, failures: Failures) -> list[RunDirectory]:
@@ -512,6 +609,82 @@ def file_sha256(path: Path) -> str:
         while chunk := file.read(HASH_CHUNK_BYTES):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def work_out_shares(
+    runs_by_lineup: dict[str, RunDirectory], run_totals: dict[Path, RunTotals]
+) -> list[LineupShare] | None:
+    """Work out how much of the split each lineup makes up, planned and actual.
+
+    Why: the plan shares out seeds, but the model learns from examples and
+    their tokens, and one seed does not always give the same amount of
+    either. A game against weak bots can end early and give fewer examples;
+    a late-game board crowded with fleets is more tokens than an early one.
+    This table shows how far the real mix moved from the plan. It never
+    fails the check: it only reports.
+
+    How, in two passes:
+    1. Add up the examples and tokens of all six lineups: the split's totals.
+    2. Divide each lineup's own numbers by those totals.
+
+    A whole training split, with made-up numbers:
+
+        lineup             weight  planned  examples  share   tokens      share
+        v2                    3     10.0%       800   10.0%   1,800,000   15.0%
+        v2|random|random      4     13.3%     1,040   13.0%   1,900,000   15.8%
+        random|v2|random      4     13.3%       960   12.0%   1,700,000   14.2%
+        random|random|v2      4     13.3%     1,000   12.5%   1,800,000   15.0%
+        v2-epsilon            9     30.0%     2,600   32.5%   4,000,000   33.3%
+        random                6     20.0%     1,600   20.0%     800,000    6.7%
+        split total          30    100.0%     8,000  100.0%  12,000,000  100.0%
+
+    Reading the last row: random got its planned 20% of the examples, but
+    only 6.7% of the tokens. Its games end early, while boards are still
+    short, so each example is fewer tokens. That is the kind of difference
+    to look at before training.
+
+    Returns one row per lineup, in GAME_MIX order, so the table always
+    reads the same way. Returns None if any lineup has no accepted run (no
+    run directory, or its report was rejected): a share of a split with a
+    lineup missing would look right but be wrong. check_lineups and
+    check_reports have already recorded why.
+    """
+
+    # First pass: find each lineup's totals. Stop at the first lineup that
+    # has none, because without all six the split's totals are unknown.
+    totals_by_lineup: dict[str, RunTotals] = {}
+    for lineup in GAME_MIX:
+        run = runs_by_lineup.get(lineup.name)
+        if run is None or run.path not in run_totals:
+            return None
+        totals_by_lineup[lineup.name] = run_totals[run.path]
+
+    # The split's totals: every lineup's examples, and every lineup's tokens.
+    # In the example above, 800 + 1,040 + 960 + 1,000 + 2,600 + 1,600 = 8,000.
+    split_examples = sum(totals.examples for totals in totals_by_lineup.values())
+    split_tokens = sum(totals.tokens for totals in totals_by_lineup.values())
+
+    # Second pass: each lineup's share of those totals.
+    shares: list[LineupShare] = []
+    for lineup in GAME_MIX:
+        totals = totals_by_lineup[lineup.name]
+        shares.append(
+            LineupShare(
+                name=lineup.name,
+                weight=lineup.weight,
+                examples=totals.examples,
+                tokens=totals.tokens,
+                # The plan's share, from the whole-number weight: 4 / 30 for
+                # v2|random|random. Only divided here, never stored rounded.
+                planned_seed_share=lineup.weight / WEIGHT_TOTAL,
+                # 1,040 / 8,000 = 0.13 in the example. A split with no
+                # examples at all has no shares, so None instead of a
+                # division by zero.
+                example_share=totals.examples / split_examples if split_examples else None,
+                token_share=totals.tokens / split_tokens if split_tokens else None,
+            )
+        )
+    return shares
 
 
 def main(argv: Sequence[str] | None = None) -> int:
