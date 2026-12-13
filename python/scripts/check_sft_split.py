@@ -57,6 +57,10 @@ from scripts.check_sft_dataset import (
     read_inputs,
 )
 
+# The report this check writes. That module never imports this one, so the
+# imports run one way only.
+from scripts.sft_split_report import LineupRun, LineupShare, SplitReport, write_split_report
+
 @dataclass(frozen=True)
 class Bot:
     """One opponent bot of the game mix."""
@@ -174,10 +178,6 @@ CURRENT_COUNTING = {
 # 1 MiB, so a large file is never held in memory whole.
 HASH_CHUNK_BYTES = 1 << 20
 
-# The files this check writes into the --out directory.
-SPLIT_REPORT_JSON_FILE = "split-report.json"
-SPLIT_REPORT_MARKDOWN_FILE = "split-report.md"
-
 
 @dataclass(frozen=True)
 class RunDirectory:
@@ -205,47 +205,11 @@ class RunTotals(NamedTuple):
     tokens: int
 
 
-@dataclass(frozen=True)
-class LineupShare:
-    """One row of the share table: how much of the split one lineup makes up.
-
-    The plan shares out seeds, but the model learns from examples and their
-    tokens. A seed can give many examples or few, and long boards or short
-    ones, so the three shares can differ. One row, with made-up numbers:
-
-        name                v2|random|random
-        weight              4             (out of 30)
-        planned_seed_share  0.1333        4 / 30
-        examples            1,040         from its check-report.json
-        example_share       0.13          1,040 / 8,000 examples in the split
-        tokens              1,900,000     from its check-report.json
-        token_share         0.1583        1,900,000 / 12,000,000 tokens in the split
-
-    Every share is a fraction from 0 to 1, so 0.13 means 13%. The report
-    turns them into percentages only when it writes them out.
-    """
-
-    # name is the lineup's short label from GAME_MIX, such as "v2|random|random".
-    name: str
-    # weight is the lineup's planned share of seeds, out of WEIGHT_TOTAL.
-    weight: int
-    # examples and tokens are the lineup's raw totals: its run's example
-    # count and the sum of its training-sequence lengths. They are kept so
-    # the training journal can record the real numbers, not only shares.
-    examples: int
-    tokens: int
-    # planned_seed_share is weight / WEIGHT_TOTAL: the share of the split's
-    # seeds the plan gave this lineup.
-    planned_seed_share: float
-    # example_share and token_share are this lineup's examples and tokens
-    # divided by the whole split's. Each is None when the split's total is
-    # 0, because a share of nothing has no value.
-    example_share: float | None
-    token_share: float | None
-
-
 def check_split(run_dirs: list[Path], split: str, out_dir: Path, config_path: Path) -> bool:
     """Check every run directory of one split together; return whether all passed.
+
+    Writes split-report.json and split-report.md into out_dir, whether the
+    check passed or failed, so the reasons can be read later.
 
     Raises CannotStart, and writes no report, if the runs or the config
     cannot be read.
@@ -276,9 +240,11 @@ def check_split(run_dirs: list[Path], split: str, out_dir: Path, config_path: Pa
     # failures above already say why.
     shares = work_out_shares(runs_by_lineup, run_totals)
 
-    # The function still to come:
-    # - write split-report.json and split-report.md into out_dir.
-    raise NotImplementedError("6.5 step 8")
+    # Gather everything above into the report, then write it, even when a
+    # check failed: the failures in it say what to fix.
+    report = build_split_report(split, runs_by_lineup, shares, failures)
+    write_split_report(out_dir, report)
+    return report.passed
 
 
 def read_runs(run_dirs: list[Path], split: str, config_path: Path, failures: Failures) -> list[RunDirectory]:
@@ -685,6 +651,45 @@ def work_out_shares(
             )
         )
     return shares
+
+
+def build_split_report(
+    split: str,
+    runs_by_lineup: dict[str, RunDirectory],
+    shares: list[LineupShare] | None,
+    failures: Failures,
+) -> SplitReport:
+    """Gather what the split check found into one SplitReport.
+
+    The report module takes plain values only, so this is where the runs are
+    turned into (lineup name, directory as text) pairs. Example: the run
+    matched to v2|random|random becomes
+        LineupRun(name="v2|random|random", directory="runs/o2/train/v2-r-r")
+
+    The split passes only if no check recorded a failure. The share table
+    never fails it: shares only report.
+    """
+
+    return SplitReport(
+        passed=failures.count == 0,
+        split=split,
+        # How tokens had to be counted: the values check_reports compared
+        # every check-report.json with.
+        tokenizer_repo=TOKENIZER_REPO,
+        tokenizer_revision=TOKENIZER_REVISION,
+        prompt_version=PROMPT_VERSION,
+        token_limit=TOKEN_LIMIT,
+        # runs_by_lineup is already in game-mix order (check_lineups builds
+        # it that way), so the report lists the runs in that order too.
+        runs=[LineupRun(name=name, directory=str(run.path)) for name, run in runs_by_lineup.items()],
+        # The split's totals are the rows added up: 800 + 1,040 + ... in the
+        # work_out_shares example. None when there are no rows to add.
+        split_examples=None if shares is None else sum(row.examples for row in shares),
+        split_tokens=None if shares is None else sum(row.tokens for row in shares),
+        shares=shares,
+        failure_count=failures.count,
+        failures=list(failures.stored),
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:

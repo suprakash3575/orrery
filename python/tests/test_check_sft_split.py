@@ -1,0 +1,312 @@
+"""Tests for scripts/check_sft_split.py, the check of a whole O2 split.
+
+Each test writes six tiny run directories by hand, one per game-mix lineup,
+runs the whole split check on them, and reads the report it writes. The split
+check never counts tokens itself (it reads them from each run's
+check-report.json), so no tokenizer is needed.
+
+The correct split, with numbers small enough to check by hand. Run i plays
+seeds [2i, 2i + 2), so no two runs share a seed:
+
+| lineup           | seeds    | weight | planned | examples | share | tokens | share |
+|------------------|----------|--------|---------|----------|-------|--------|-------|
+| v2               | [0, 2)   | 3      | 10.0%   | 4        | 10.0% | 300    | 15.0% |
+| v2|random|random | [2, 4)   | 4      | 13.3%   | 6        | 15.0% | 200    | 10.0% |
+| random|v2|random | [4, 6)   | 4      | 13.3%   | 6        | 15.0% | 200    | 10.0% |
+| random|random|v2 | [6, 8)   | 4      | 13.3%   | 4        | 10.0% | 200    | 10.0% |
+| v2-epsilon       | [8, 10)  | 9      | 30.0%   | 12       | 30.0% | 600    | 30.0% |
+| random           | [10, 12) | 6      | 20.0%   | 8        | 20.0% | 500    | 25.0% |
+| split total      |          | 30     | 100.0%  | 40       |       | 2,000  |       |
+
+For example, v2|random|random has 6 of the split's 40 examples (6 / 40 =
+15.0%) but only 200 of its 2,000 tokens (200 / 2,000 = 10.0%).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any, Callable
+
+import pytest
+
+from orrery.llm.sequence import PROMPT_VERSION
+from orrery.llm.tokenizer import TOKEN_LIMIT, TOKENIZER_REPO, TOKENIZER_REVISION
+from scripts.check_sft_dataset import (
+    BOARD_FORMAT,
+    DEFAULT_CONFIG,
+    EXAMPLES_FILE,
+    GAMES_FILE,
+    MANIFEST_FILE,
+    REPORT_JSON_FILE,
+)
+from scripts.check_sft_split import GAME_MIX, WEIGHT_TOTAL, Lineup, check_split
+from scripts.sft_split_report import SPLIT_REPORT_JSON_FILE, SPLIT_REPORT_MARKDOWN_FILE
+
+# SEEDS_PER_RUN is how many seeds each run plays; run i starts at seed
+# i * SEEDS_PER_RUN.
+SEEDS_PER_RUN = 2
+
+# TOTALS is each lineup's (examples, tokens), in GAME_MIX order: the table in
+# this file's docstring.
+TOTALS = [(4, 300), (6, 200), (6, 200), (4, 200), (12, 600), (8, 500)]
+
+
+def write_run(run_dir: Path, lineup: Lineup, seed_start: int, examples: int, tokens: int) -> None:
+    """Write one correct run directory, as opponentcheck and the dataset check would.
+
+    - examples.jsonl: `examples` short lines. The split check only hashes
+      this file, so the lines' content doesn't matter.
+    - games.jsonl: one completed game record per seat for each seed.
+    - manifest.json: the run's lineup, seeds, example count and SHA-256.
+    - check-report.json: a passed dataset check of this exact file,
+      counted with today's tokenizer, so the split check accepts it.
+    """
+
+    run_dir.mkdir(parents=True, exist_ok=True)
+    examples_bytes = "".join(json.dumps({"line": number}) + "\n" for number in range(examples)).encode()
+    (run_dir / EXAMPLES_FILE).write_bytes(examples_bytes)
+    sha256 = hashlib.sha256(examples_bytes).hexdigest()
+
+    games = [
+        {"seed": seed, "seat": seat, "status": "completed", "finish_turn": 100}
+        for seed in range(seed_start, seed_start + SEEDS_PER_RUN)
+        for seat in range(4)
+    ]
+    write_games(run_dir, games)
+
+    manifest = {
+        "seed_start": seed_start,
+        "seeds": SEEDS_PER_RUN,
+        "examples": examples,
+        "opponent": lineup.opponent,
+        "examples_sha256": sha256,
+        "board_format": BOARD_FORMAT,
+    }
+    (run_dir / MANIFEST_FILE).write_text(json.dumps(manifest))
+
+    report = {
+        "passed": True,
+        "split": "train",
+        "tokenizer_repo": TOKENIZER_REPO,
+        "tokenizer_revision": TOKENIZER_REVISION,
+        "prompt_version": PROMPT_VERSION,
+        "token_limit": TOKEN_LIMIT,
+        "examples": examples,
+        "examples_sha256": sha256,
+        "tokens_total": tokens,
+    }
+    (run_dir / REPORT_JSON_FILE).write_text(json.dumps(report))
+
+
+def write_split(root: Path) -> list[Path]:
+    """Write the six correct runs from the docstring's table; return their directories.
+
+    Each directory is named after its lineup, with "|" turned into "-":
+    root/train/v2, root/train/v2-random-random, and so on.
+    """
+
+    run_dirs = []
+    for index, (lineup, (examples, tokens)) in enumerate(zip(GAME_MIX, TOTALS, strict=True)):
+        run_dir = root / "train" / lineup.name.replace("|", "-")
+        write_run(run_dir, lineup, index * SEEDS_PER_RUN, examples, tokens)
+        run_dirs.append(run_dir)
+    return run_dirs
+
+
+def read_games(run_dir: Path) -> list[dict[str, Any]]:
+    """Read a run's games.jsonl, one record per line."""
+
+    return [json.loads(line) for line in (run_dir / GAMES_FILE).read_text().splitlines()]
+
+
+def write_games(run_dir: Path, games: list[dict[str, Any]]) -> None:
+    """Write a run's games.jsonl, one record per line."""
+
+    (run_dir / GAMES_FILE).write_text("".join(json.dumps(game) + "\n" for game in games))
+
+
+def run_split_check(run_dirs: list[Path], out_dir: Path) -> tuple[bool, dict[str, Any], str]:
+    """Run the split check; return whether it passed, and the two report files."""
+
+    passed = check_split(run_dirs, "train", out_dir, DEFAULT_CONFIG)
+    saved = json.loads((out_dir / SPLIT_REPORT_JSON_FILE).read_text())
+    markdown = (out_dir / SPLIT_REPORT_MARKDOWN_FILE).read_text()
+    return passed, saved, markdown
+
+
+def test_correct_split_passes(tmp_path: Path) -> None:
+    """Six correct runs pass, and the report holds the hand-worked shares."""
+
+    run_dirs = write_split(tmp_path)
+
+    passed, saved, markdown = run_split_check(run_dirs, tmp_path / "reports")
+
+    assert passed
+    assert saved["passed"] is True
+    assert saved["failure_count"] == 0
+    assert saved["failures"] == []
+    # Each lineup is matched to its own directory, in game-mix order.
+    assert saved["runs"] == [
+        {"name": lineup.name, "directory": str(run_dir)} for lineup, run_dir in zip(GAME_MIX, run_dirs)
+    ]
+
+    # The split's totals: 4 + 6 + 6 + 4 + 12 + 8 = 40 examples, and
+    # 300 + 200 + 200 + 200 + 600 + 500 = 2,000 tokens.
+    assert saved["split_examples"] == 40
+    assert saved["split_tokens"] == 2_000
+    shares = saved["shares"]
+    assert [row["name"] for row in shares] == [lineup.name for lineup in GAME_MIX]
+    assert [(row["examples"], row["tokens"]) for row in shares] == TOTALS
+    # Planned: each weight out of 30. Actual: each lineup's examples out of
+    # 40, and its tokens out of 2,000 (see the docstring's table).
+    assert [row["planned_seed_share"] for row in shares] == pytest.approx(
+        [3 / 30, 4 / 30, 4 / 30, 4 / 30, 9 / 30, 6 / 30]
+    )
+    assert [row["example_share"] for row in shares] == pytest.approx([0.10, 0.15, 0.15, 0.10, 0.30, 0.20])
+    assert [row["token_share"] for row in shares] == pytest.approx([0.15, 0.10, 0.10, 0.10, 0.30, 0.25])
+
+    # The Markdown table has the plan's three share columns, with the raw
+    # counts beside them. The lineup's "|" is escaped, so v2|random|random
+    # stays in one cell instead of spilling into three columns.
+    assert markdown.startswith("# SFT split check: train — PASSED\n")
+    assert (
+        "| Lineup | Planned share of seeds | Examples | Actual share of examples "
+        "| Tokens | Actual share of tokens |"
+    ) in markdown
+    assert "| v2\\|random\\|random | 13.3% | 6 | 15.0% | 200 | 10.0% |" in markdown
+    assert "| Split total | 100.0% | 40 | 100.0% | 2,000 | 100.0% |" in markdown
+
+
+def overlapping_seeds(run_dirs: list[Path]) -> str:
+    """Move the second run to seeds [1, 3), so it shares seed 1 with the first run's [0, 2).
+
+    Its games and report are rewritten to match, so the overlap is the only
+    problem.
+    """
+
+    examples, tokens = TOTALS[1]
+    write_run(run_dirs[1], GAME_MIX[1], 1, examples, tokens)
+    return f"{run_dirs[0]} [0, 2) and {run_dirs[1]} [1, 3) share seeds [1, 2)"
+
+
+def seat_missing(run_dirs: list[Path]) -> str:
+    """Remove seed 0, seat 3's game record from the first run."""
+
+    games = [game for game in read_games(run_dirs[0]) if (game["seed"], game["seat"]) != (0, 3)]
+    write_games(run_dirs[0], games)
+    return f"{run_dirs[0]} seed 0: seat 3 has no game record"
+
+
+def seat_recorded_twice(run_dirs: list[Path]) -> str:
+    """Add a second copy of seed 0, seat 1's game record to the first run."""
+
+    games = read_games(run_dirs[0])
+    games.append({"seed": 0, "seat": 1, "status": "completed", "finish_turn": 100})
+    write_games(run_dirs[0], games)
+    return f"{run_dirs[0]} seed 0: seat 1 has 2 game records"
+
+
+def failed_game(run_dirs: list[Path]) -> str:
+    """Mark seed 0, seat 2's game in the first run as failed."""
+
+    games = read_games(run_dirs[0])
+    for game in games:
+        if (game["seed"], game["seat"]) == (0, 2):
+            game["status"] = "failed"
+    write_games(run_dirs[0], games)
+    return f"{run_dirs[0]} seed 0: seat 2's game is 'failed', not completed"
+
+
+def examples_changed_after_check(run_dirs: list[Path]) -> str:
+    """Add a line to the first run's examples.jsonl after its check-report.json was written.
+
+    The manifest and the report both still describe the old file, so the
+    only difference is the file's SHA-256 as it is now.
+    """
+
+    examples_file = run_dirs[0] / EXAMPLES_FILE
+    old_sha256 = hashlib.sha256(examples_file.read_bytes()).hexdigest()
+    with examples_file.open("a") as file:
+        file.write(json.dumps({"line": "added later"}) + "\n")
+    new_sha256 = hashlib.sha256(examples_file.read_bytes()).hexdigest()
+    return (
+        f"{run_dirs[0]}: report is out of date: run check_sft_dataset.py again "
+        f"({EXAMPLES_FILE} SHA-256 is now {new_sha256}, but the manifest says {old_sha256})"
+    )
+
+
+# Each case breaks one thing in an otherwise correct split, and returns the
+# one failure the check must report.
+FAILURE_CASES = [
+    pytest.param(overlapping_seeds, id="overlapping-seed-ranges"),
+    pytest.param(seat_missing, id="seed-missing-one-seat"),
+    pytest.param(seat_recorded_twice, id="seat-recorded-twice"),
+    pytest.param(failed_game, id="failed-game-record"),
+    pytest.param(examples_changed_after_check, id="out-of-date-report"),
+]
+
+
+@pytest.mark.parametrize("break_split", FAILURE_CASES)
+def test_problem_fails_and_is_named(tmp_path: Path, break_split: Callable[[list[Path]], str]) -> None:
+    """One broken thing fails the split with exactly one failure naming it."""
+
+    run_dirs = write_split(tmp_path)
+    expected = break_split(run_dirs)
+
+    passed, saved, markdown = run_split_check(run_dirs, tmp_path / "reports")
+
+    # Exactly this one failure: a check that also reported something else, or
+    # reported the same problem twice, would fail here.
+    assert not passed
+    assert saved["passed"] is False
+    assert saved["failures"] == [expected]
+    # The report is written even though the check failed.
+    assert markdown.startswith("# SFT split check: train — FAILED\n")
+
+
+def test_game_mix_opponents_match_go() -> None:
+    """Each lineup's opponent text is exactly what Go records in a manifest.
+
+    Go's Lineup.String (mlenv/lineup.go) writes a lineup with the same bot in
+    every seat as that bot's spec once, and any other lineup as the three
+    specs joined by "|". join_seats copies that rule. The strings are written
+    out in full here, not built from the same constants, so a drift between
+    the two rules fails this test instead of quietly matching no real run.
+    """
+
+    v2 = "heuristic-v2:candidates=4,enemy_bonus=1,margin=0.1"
+    v2_epsilon = "heuristic-v2:candidates=4,enemy_bonus=1,epsilon=0.5,margin=0.1"
+    random = "random-v1:launch_probability=0.3,max_fraction=0.8,min_fraction=0.2"
+
+    assert [(lineup.name, lineup.opponent, lineup.weight) for lineup in GAME_MIX] == [
+        ("v2", v2, 3),
+        ("v2|random|random", f"{v2}|{random}|{random}", 4),
+        ("random|v2|random", f"{random}|{v2}|{random}", 4),
+        ("random|random|v2", f"{random}|{random}|{v2}", 4),
+        ("v2-epsilon", v2_epsilon, 9),
+        ("random", random, 6),
+    ]
+    assert WEIGHT_TOTAL == 30
+
+
+def test_missing_lineup_has_no_shares(tmp_path: Path) -> None:
+    """A split with one lineup's run left out fails, and shows no share table.
+
+    Shares of a split with a lineup missing would be shares of the wrong
+    total: they would look right but be wrong. So there are none.
+    """
+
+    run_dirs = write_split(tmp_path)
+    # GAME_MIX[4] is v2-epsilon.
+    without_epsilon = [run_dir for run_dir in run_dirs if run_dir.name != "v2-epsilon"]
+
+    passed, saved, markdown = run_split_check(without_epsilon, tmp_path / "reports")
+
+    assert not passed
+    assert saved["failures"] == ["lineup v2-epsilon has no run directory"]
+    assert saved["shares"] is None
+    assert saved["split_examples"] is None
+    assert saved["split_tokens"] is None
+    assert "Not worked out: a lineup has no accepted run" in markdown
