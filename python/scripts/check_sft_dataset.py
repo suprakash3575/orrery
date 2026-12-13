@@ -30,8 +30,8 @@ from typing import Any, NamedTuple, Sequence
 
 from orrery.config import SeedRange, load_run_config
 from orrery.jsonio import read_json_object
-from orrery.llm.sequence import build_training_sequence
-from orrery.llm.tokenizer import TOKEN_LIMIT
+from orrery.llm.sequence import PROMPT_VERSION, build_training_sequence
+from orrery.llm.tokenizer import TOKEN_LIMIT, TOKENIZER_REPO, TOKENIZER_REVISION
 from orrery.paths import REPOSITORY_ROOT
 
 # DEFAULT_CONFIG is the run config whose training_seeds and validation_seeds
@@ -173,7 +173,68 @@ class ExampleStats:
     by_third: list[int] = field(default_factory=lambda: [0, 0, 0])
 
 
-def check_dataset(run_dir: Path, split: str, tokenizer: Any, config_path: Path) -> dict[str, Any]:
+@dataclass(frozen=True)
+class CheckReport:
+    """Everything check-report.json records, in the order it is written.
+
+    The first group says what was checked. The split check compares those
+    fields with the current code before it trusts this report's token counts.
+    """
+
+    # passed is True if the check found no problem at all.
+    passed: bool
+    # split is the split the seeds were checked against: "train" or
+    # "validation".
+    split: str
+    # tokenizer_repo and tokenizer_revision name the pinned tokenizer that
+    # counted the tokens (see build_report for why the pinned one).
+    tokenizer_repo: str
+    tokenizer_revision: str
+    # prompt_version names how each training sequence was built.
+    prompt_version: str
+    # token_limit is the length limit the check applied: the longest training
+    # sequence it accepts (TOKEN_LIMIT). Not the longest example; that is
+    # tokens_longest.
+    token_limit: int
+    # examples and examples_sha256 are the line count and SHA-256 of
+    # examples.jsonl as read from disk. They are 0 and "" if the file was
+    # not read, because the manifest was wrong.
+    examples: int
+    examples_sha256: str
+
+    # The measurements, over every example that was tokenized. Token counts
+    # are of the full training sequence, end token included.
+    # examples_measured is how many examples were tokenized. It can be below
+    # examples when some lines could not be read, and it is what hold_share
+    # is a share of.
+    examples_measured: int
+    # tokens_total is the sum of all their token counts.
+    tokens_total: int
+    # tokens_median is a typical example's length, and tokens_p99 the length
+    # 99% of examples are at or below (nearest-rank percentiles; see
+    # nearest_rank). tokens_longest is the longest example's length, to
+    # compare with token_limit. All None when no example was measured.
+    tokens_median: int | None
+    tokens_p99: int | None
+    tokens_longest: int | None
+    # tokens_per_seed is tokens_total divided by the manifest's seeds: the
+    # sampled tokens one seed gives over its four seats. None if the
+    # manifest has no usable seeds.
+    tokens_per_seed: float | None
+    # hold_share is the share of measured examples whose move is "hold".
+    hold_share: float | None
+    # examples_by_third_of_completed_game counts examples in the early,
+    # middle and late third of their own completed seat-game, so a short
+    # game's thirds hold few turns.
+    examples_by_third_of_completed_game: dict[str, int]
+
+    # The problems. failure_count is every problem found; failures lists the
+    # first MAX_STORED_FAILURES of them, in the order found.
+    failure_count: int
+    failures: list[str]
+
+
+def check_dataset(run_dir: Path, split: str, tokenizer: Any, config_path: Path) -> CheckReport:
     """Check one dataset run, write its report, and return the report.
 
     The tokenizer is a parameter, not loaded here, so tests can pass a small
@@ -604,13 +665,85 @@ def compare_with_manifest(manifest: dict[str, Any], stats: ExampleStats, failure
         )
 
 
-def build_report(split: str, inputs: RunInputs, stats: ExampleStats, failures: Failures) -> dict[str, Any]:
-    """Put the report together."""
+def build_report(split: str, inputs: RunInputs, stats: ExampleStats, failures: Failures) -> CheckReport:
+    """Put every result of the check into one CheckReport.
 
-    raise NotImplementedError("6.4 step 8")
+    This only gathers results; it checks nothing. CheckReport describes each
+    field.
+
+    The tokenizer fields name the pinned tokenizer, not the one passed to
+    check_dataset: main() always passes the pinned one, and only tests pass
+    a stand-in. A loaded tokenizer cannot report its revision, so the pinned
+    constants are the only way to record it.
+
+    Measurements that need at least one example are None when there are
+    none, for example when check_manifest failed and no example was read.
+    """
+
+    counts = sorted(stats.token_counts)
+    measured = len(counts)
+    seeds = inputs.manifest.get("seeds")
+
+    return CheckReport(
+        passed=failures.count == 0,
+        split=split,
+        tokenizer_repo=TOKENIZER_REPO,
+        tokenizer_revision=TOKENIZER_REVISION,
+        prompt_version=PROMPT_VERSION,
+        token_limit=TOKEN_LIMIT,
+        examples=stats.lines,
+        examples_sha256=stats.sha256,
+        examples_measured=measured,
+        tokens_total=sum(counts),
+        tokens_median=nearest_rank(counts, 50),
+        tokens_p99=nearest_rank(counts, 99),
+        tokens_longest=counts[-1] if counts else None,
+        tokens_per_seed=sum(counts) / seeds if is_whole_number(seeds) and seeds > 0 else None,
+        hold_share=stats.holds / measured if measured else None,
+        examples_by_third_of_completed_game={
+            "early": stats.by_third[0],
+            "middle": stats.by_third[1],
+            "late": stats.by_third[2],
+        },
+        failure_count=failures.count,
+        failures=list(failures.stored),
+    )
 
 
-def write_report(run_dir: Path, report: dict[str, Any]) -> None:
+def nearest_rank(sorted_values: list[int], percent: int) -> int | None:
+    """Return the value that percent% of the sorted values are at or below.
+
+    This is a percentile. The report uses two:
+    - the 50th (the median): a typical example's length; half are shorter;
+    - the 99th: how long the long examples get, without depending on the
+      single longest one.
+
+    Nearest rank is one way to compute it: take the value at position
+    ceil(percent% of n), counting from 1 (ceil means round up). For token
+    counts [10, 20, 30, 40], so n = 4:
+    - 50th: position ceil(0.50 * 4) = 2, so 20;
+    - 99th: position ceil(0.99 * 4) = ceil(3.96) = 4, so 40.
+
+    The result is always one of the values. Another common method averages
+    two neighbours instead, giving a median of 25 here, which no example
+    has; nearest rank is easier to check by hand.
+
+    sorted_values must already be sorted, shortest first. Returns None for
+    an empty list.
+    """
+
+    if not sorted_values:
+        return None
+    # ceil(percent * n / 100) in whole numbers: adding 99 before dividing by
+    # 100 rounds up. Whole numbers avoid decimal rounding, which could
+    # otherwise move the result by one position.
+    rank = (percent * len(sorted_values) + 99) // 100
+    # Positions count from 1, list indexes from 0, hence the - 1. max(..., 1)
+    # keeps a 0th percentile at the first value instead of wrapping to the last.
+    return sorted_values[max(rank, 1) - 1]
+
+
+def write_report(run_dir: Path, report: CheckReport) -> None:
     """Write check-report.json and check-report.md."""
 
     raise NotImplementedError("6.4 step 9")
@@ -643,7 +776,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         # No report was written: there was nothing to check.
         print(f"check_sft_dataset: cannot start: {error}", file=sys.stderr)
         return 1
-    return 0 if report["passed"] else 1
+    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":
