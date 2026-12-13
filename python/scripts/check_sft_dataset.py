@@ -21,7 +21,7 @@ a module like the other scripts, with the `llm` dependency group:
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import hashlib
 import json
 from pathlib import Path
@@ -29,7 +29,7 @@ import sys
 from typing import Any, NamedTuple, Sequence
 
 from orrery.config import SeedRange, load_run_config
-from orrery.jsonio import read_json_object
+from orrery.jsonio import read_json_object, write_text_atomic
 from orrery.llm.sequence import PROMPT_VERSION, build_training_sequence
 from orrery.llm.tokenizer import TOKEN_LIMIT, TOKENIZER_REPO, TOKENIZER_REVISION
 from orrery.paths import REPOSITORY_ROOT
@@ -49,6 +49,10 @@ BOARD_FORMAT = "board-text-v1"
 MANIFEST_FILE = "manifest.json"
 GAMES_FILE = "games.jsonl"
 EXAMPLES_FILE = "examples.jsonl"
+
+# The files this check writes into the same run directory.
+REPORT_JSON_FILE = "check-report.json"
+REPORT_MARKDOWN_FILE = "check-report.md"
 
 # MAX_STORED_FAILURES caps how many problems the report lists one by one. A
 # badly broken file could otherwise produce one line per example; the report
@@ -744,9 +748,78 @@ def nearest_rank(sorted_values: list[int], percent: int) -> int | None:
 
 
 def write_report(run_dir: Path, report: CheckReport) -> None:
-    """Write check-report.json and check-report.md."""
+    """Write check-report.json and check-report.md into the run directory.
 
-    raise NotImplementedError("6.4 step 9")
+    check-report.json is for programs: the split check reads it to decide
+    whether this run's token counts can be reused. check-report.md is the
+    same result laid out for a person to read.
+
+    Both are written whether the check passed or failed, replacing any
+    earlier report, so the files always describe the latest check. Each file
+    is written atomically: it is either the old file or the complete new
+    one, never half written.
+    """
+
+    # The JSON is written first. It is the file other programs trust, so if
+    # writing the .md then fails, the JSON already describes this check
+    # rather than an older one.
+    # json.dumps keeps the dataclass's field order (write_json_atomic would
+    # sort the keys), so the file reads in CheckReport's groups.
+    write_text_atomic(run_dir / REPORT_JSON_FILE, json.dumps(asdict(report), indent=2) + "\n")
+    write_text_atomic(run_dir / REPORT_MARKDOWN_FILE, format_report_markdown(report))
+
+
+def format_report_markdown(report: CheckReport) -> str:
+    """Lay out a CheckReport as a short Markdown page.
+
+    Missing measurements (None, when no example was measured) are shown as
+    a dash.
+    """
+
+    def count(value: int | float | None) -> str:
+        # Thousands separators: 98000000 becomes "98,000,000". Float values
+        # (tokens_per_seed) are rounded to a whole number.
+        return "—" if value is None else f"{value:,.0f}"
+
+    hold_share = "—" if report.hold_share is None else f"{report.hold_share:.1%}"
+    thirds = report.examples_by_third_of_completed_game
+    lines = [
+        f"# SFT dataset check: {report.split} — {'PASSED' if report.passed else 'FAILED'}",
+        "",
+        f"Tokenizer {report.tokenizer_repo} @ {report.tokenizer_revision}, "
+        f"{report.prompt_version}, token limit {report.token_limit:,}.",
+        "",
+        "| Measure | Value |",
+        "|---|---|",
+        f"| Examples | {count(report.examples)} |",
+        f"| Examples measured | {count(report.examples_measured)} |",
+        f"| Tokens total | {count(report.tokens_total)} |",
+        f"| Typical length (median) | {count(report.tokens_median)} |",
+        f"| 99% are at or below | {count(report.tokens_p99)} |",
+        f"| Longest | {count(report.tokens_longest)} |",
+        f"| Tokens per seed | {count(report.tokens_per_seed)} |",
+        f"| Hold share | {hold_share} |",
+        "",
+        "## Examples by third of completed game",
+        "",
+        "| Early | Middle | Late |",
+        "|---|---|---|",
+        f"| {count(thirds['early'])} | {count(thirds['middle'])} | {count(thirds['late'])} |",
+        "",
+        "Thirds are of each seat-game's own length, so a short game's thirds",
+        "hold few turns.",
+        "",
+        f"## Failures ({report.failure_count:,})",
+    ]
+    if report.failures:
+        lines.append("")
+        # Only the first MAX_STORED_FAILURES problems are stored; say so when
+        # there were more, so the list isn't mistaken for all of them.
+        if report.failure_count > len(report.failures):
+            lines.append(f"Showing the first {len(report.failures)} of {report.failure_count:,}.")
+            lines.append("")
+        lines.extend(f"- {failure}" for failure in report.failures)
+    return "\n".join(lines) + "\n"
 
 
 def main(argv: Sequence[str] | None = None) -> int:
