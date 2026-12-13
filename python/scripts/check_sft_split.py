@@ -56,6 +56,9 @@ RANDOM_V1 = "random-v1:launch_probability=0.3,max_fraction=0.8,min_fraction=0.2"
 class Lineup(NamedTuple):
     """One lineup of the game mix: who the teacher plays against, and how much."""
 
+    # name is a short label for failure messages and the report, such as
+    # "random|v2|random": the full opponent text is too long to read there.
+    name: str
     # opponent is the run manifest's opponent field for this lineup. A lineup
     # with three different seats is the three bots joined by "|", in the order
     # clockwise, opposite, counter-clockwise of the teacher's seat. A lineup
@@ -73,12 +76,12 @@ class Lineup(NamedTuple):
 # directory. The strong bot is moved through all three seats in the middle
 # three lineups, so the model never learns that one seat is the dangerous one.
 GAME_MIX = (
-    Lineup(HEURISTIC_V2, 3),
-    Lineup(f"{HEURISTIC_V2}|{RANDOM_V1}|{RANDOM_V1}", 4),
-    Lineup(f"{RANDOM_V1}|{HEURISTIC_V2}|{RANDOM_V1}", 4),
-    Lineup(f"{RANDOM_V1}|{RANDOM_V1}|{HEURISTIC_V2}", 4),
-    Lineup(HEURISTIC_V2_EPSILON, 9),
-    Lineup(RANDOM_V1, 6),
+    Lineup("v2", HEURISTIC_V2, 3),
+    Lineup("v2|random|random", f"{HEURISTIC_V2}|{RANDOM_V1}|{RANDOM_V1}", 4),
+    Lineup("random|v2|random", f"{RANDOM_V1}|{HEURISTIC_V2}|{RANDOM_V1}", 4),
+    Lineup("random|random|v2", f"{RANDOM_V1}|{RANDOM_V1}|{HEURISTIC_V2}", 4),
+    Lineup("v2-epsilon", HEURISTIC_V2_EPSILON, 9),
+    Lineup("random", RANDOM_V1, 6),
 )
 
 # WEIGHT_TOTAL is what the game mix's weights add up to: 30.
@@ -118,14 +121,16 @@ def check_split(run_dirs: list[Path], split: str, out_dir: Path, config_path: Pa
     # stops the check before a report exists.
     runs = read_runs(run_dirs, split, config_path, failures)
 
+    # Match each run to its game-mix lineup: exactly one run per lineup.
+    runs_by_lineup = check_lineups(runs, failures)
+
     # The functions still to come, in order:
-    # - check one directory per game-mix lineup;
     # - check the seed ranges lie inside the split and do not overlap;
     # - check every seed has one completed game per seat;
     # - check each check-report.json is current, and take its token counts;
     # - work out each lineup's planned and actual shares;
     # - write split-report.json and split-report.md into out_dir.
-    raise NotImplementedError("6.5 step 3")
+    raise NotImplementedError("6.5 step 4")
 
 
 def read_runs(run_dirs: list[Path], split: str, config_path: Path, failures: Failures) -> list[RunDirectory]:
@@ -165,6 +170,50 @@ def read_runs(run_dirs: list[Path], split: str, config_path: Path, failures: Fai
 
         runs.append(RunDirectory(path=run_dir, inputs=inputs, seed_range=seed_range))
     return runs
+
+
+def check_lineups(runs: list[RunDirectory], failures: Failures) -> dict[str, RunDirectory]:
+    """Match each run to its game-mix lineup; there must be one run per lineup.
+
+    A run's lineup is its manifest's opponent. Three problems are possible,
+    each recorded as one failure:
+        runs/o2/train/x: opponent 'heuristic-v1:...' is not a lineup of the game mix
+        lineup random|v2|random has 2 run directories: runs/o2/train/a, runs/o2/train/b
+        lineup v2-epsilon has no run directory
+    The same directory given twice on the command line shows up as a lineup
+    with 2 run directories, so it needs no check of its own.
+
+    Returns each lineup's name mapped to its run, for the lineups that have
+    exactly one run, in GAME_MIX order. The share table is built from it.
+    """
+
+    # Group the runs by opponent, keeping command-line order within a group.
+    runs_by_opponent: dict[str, list[RunDirectory]] = {}
+    known_opponents = {lineup.opponent for lineup in GAME_MIX}
+    for run in runs:
+        opponent = run.inputs.manifest.get("opponent")
+        # check_manifest has already reported an opponent that is missing or
+        # not text; reporting it again here would only repeat that.
+        if not isinstance(opponent, str):
+            continue
+        if opponent not in known_opponents:
+            failures.add(f"{run.path}: opponent {opponent!r} is not a lineup of the game mix")
+            continue
+        runs_by_opponent.setdefault(opponent, []).append(run)
+
+    # Go through the lineups in GAME_MIX order, so the failures and the
+    # returned runs come out in the same order every time.
+    runs_by_lineup: dict[str, RunDirectory] = {}
+    for lineup in GAME_MIX:
+        matched = runs_by_opponent.get(lineup.opponent, [])
+        if not matched:
+            failures.add(f"lineup {lineup.name} has no run directory")
+        elif len(matched) > 1:
+            paths = ", ".join(str(run.path) for run in matched)
+            failures.add(f"lineup {lineup.name} has {len(matched)} run directories: {paths}")
+        else:
+            runs_by_lineup[lineup.name] = matched[0]
+    return runs_by_lineup
 
 
 def main(argv: Sequence[str] | None = None) -> int:
