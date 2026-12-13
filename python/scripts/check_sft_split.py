@@ -25,17 +25,26 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+import hashlib
 from pathlib import Path
 import sys
 from typing import NamedTuple, Sequence
 
 from orrery.config import SeedRange
+from orrery.jsonio import read_json_object
+
+# The values the dataset check counts tokens with today. Importing these
+# modules does not load transformers: only load_tokenizer() does.
+from orrery.llm.sequence import PROMPT_VERSION
+from orrery.llm.tokenizer import TOKEN_LIMIT, TOKENIZER_REPO, TOKENIZER_REVISION
 
 # Shared with the dataset check, so both read the same config and splits, and
 # accept exactly the same run files. Importing it does not load transformers:
 # only its load_tokenizer() does.
 from scripts.check_sft_dataset import (
     DEFAULT_CONFIG,
+    EXAMPLES_FILE,
+    REPORT_JSON_FILE,
     SPLITS,
     CannotStart,
     Failures,
@@ -44,6 +53,7 @@ from scripts.check_sft_dataset import (
     check_manifest,
     format_range,
     index_games,
+    is_whole_number,
     read_inputs,
 )
 
@@ -95,6 +105,21 @@ WEIGHT_TOTAL = sum(lineup.weight for lineup in GAME_MIX)
 # must have one game record per seat.
 SEAT_COUNT = 4
 
+# CURRENT_COUNTING maps each check-report.json field that says how the tokens
+# were counted to the value the code uses now. A report counted any other way
+# (an older tokenizer, a changed training sequence, another length limit) is
+# out of date: its token counts no longer match what training would see.
+CURRENT_COUNTING = {
+    "tokenizer_repo": TOKENIZER_REPO,
+    "tokenizer_revision": TOKENIZER_REVISION,
+    "prompt_version": PROMPT_VERSION,
+    "token_limit": TOKEN_LIMIT,
+}
+
+# HASH_CHUNK_BYTES is how much of examples.jsonl file_sha256 reads at a time:
+# 1 MiB, so a large file is never held in memory whole.
+HASH_CHUNK_BYTES = 1 << 20
+
 # The files this check writes into the --out directory.
 SPLIT_REPORT_JSON_FILE = "split-report.json"
 SPLIT_REPORT_MARKDOWN_FILE = "split-report.md"
@@ -114,6 +139,16 @@ class RunDirectory:
     # None if its manifest is wrong. The checks across runs then leave this
     # run out: a wrong manifest has no range to compare.
     seed_range: SeedRange | None
+
+
+class RunTotals(NamedTuple):
+    """One run's totals, copied from its check-report.json once it is accepted."""
+
+    # examples is how many examples the run's examples.jsonl holds.
+    examples: int
+    # tokens is the sum of every example's training-sequence length, end
+    # token included: the report's tokens_total.
+    tokens: int
 
 
 def check_split(run_dirs: list[Path], split: str, out_dir: Path, config_path: Path) -> bool:
@@ -139,11 +174,14 @@ def check_split(run_dirs: list[Path], split: str, out_dir: Path, config_path: Pa
     # Every seed in each run's range was played to the end from every seat.
     check_complete_games(runs, failures)
 
+    # Take each run's example and token totals from its check-report.json,
+    # but only from a report that still describes the run as it is now.
+    run_totals = check_reports(runs, split, failures)
+
     # The functions still to come, in order:
-    # - check each check-report.json is current, and take its token counts;
     # - work out each lineup's planned and actual shares;
     # - write split-report.json and split-report.md into out_dir.
-    raise NotImplementedError("6.5 step 6")
+    raise NotImplementedError("6.5 step 7")
 
 
 def read_runs(run_dirs: list[Path], split: str, config_path: Path, failures: Failures) -> list[RunDirectory]:
@@ -346,6 +384,134 @@ def check_complete_games(runs: list[RunDirectory], failures: Failures) -> None:
                     failures.add(f"{where}: seat {seat} has {len(records)} game records")
                 elif records[0].status != "completed":
                     failures.add(f"{where}: seat {seat}'s game is {records[0].status!r}, not completed")
+
+
+def check_reports(runs: list[RunDirectory], split: str, failures: Failures) -> dict[Path, RunTotals]:
+    """Accept each run's check-report.json only if it still describes the run.
+
+    The split check never counts tokens itself: it reuses the totals the
+    dataset check wrote. That is only safe if the report is about the same
+    file, checked the same way, as the run holds now. So a report is
+    accepted only if:
+    - it exists and is a JSON object;
+    - passed is true: the dataset check found no problem;
+    - split is the split being checked;
+    - it counted with today's tokenizer, training sequence and length limit
+      (CURRENT_COUNTING);
+    - its example count and SHA-256 equal the manifest's;
+    - examples.jsonl as it is now still has the manifest's SHA-256, so the
+      file was not replaced after it was checked;
+    - its tokens_total is a whole number.
+
+    It never recounts quietly. A file that changed by accident must be
+    looked at before it is used, so each rejected report records one
+    failure, naming the run and every reason:
+        runs/o2/train/v2: no check-report.json: run check_sft_dataset.py first
+        runs/o2/train/v2: check-report.json records a failed check: fix the
+        problems it lists, then run check_sft_dataset.py again
+        runs/o2/train/v2: report is out of date: run check_sft_dataset.py
+        again (tokenizer_revision is 'abc', expected 'da87...')
+
+    Returns each accepted run's totals, keyed by its directory. A rejected
+    run is left out, so its numbers never reach the share table.
+
+    Skipped, like the other checks across runs: a run with no seed range
+    (read_runs has already reported its manifest), and a directory given a
+    second time on the command line.
+    """
+
+    totals: dict[Path, RunTotals] = {}
+    checked: set[Path] = set()
+    for run in runs:
+        if run.seed_range is None or run.path in checked:
+            continue
+        checked.add(run.path)
+
+        # Without a readable report there is nothing to compare, so stop
+        # here for this run.
+        report_path = run.path / REPORT_JSON_FILE
+        if not report_path.is_file():
+            failures.add(f"{run.path}: no {REPORT_JSON_FILE}: run check_sft_dataset.py first")
+            continue
+        try:
+            report = read_json_object(report_path, REPORT_JSON_FILE)
+        except ValueError as error:
+            failures.add(f"{run.path}: {error}: run check_sft_dataset.py again")
+            continue
+
+        # A failed check gets its own message: rerunning the dataset check
+        # will not help until the problems its report lists are fixed.
+        if report.get("passed") is not True:
+            failures.add(
+                f"{run.path}: {REPORT_JSON_FILE} records a failed check: "
+                "fix the problems it lists, then run check_sft_dataset.py again"
+            )
+            continue
+
+        # Collect every reason the report is out of date, so one run of the
+        # split check shows them all.
+        reasons: list[str] = []
+        if not same_value(report.get("split"), split):
+            reasons.append(f"split is {report.get('split')!r}, expected {split!r}")
+        for name, current in CURRENT_COUNTING.items():
+            if not same_value(report.get(name), current):
+                reasons.append(f"{name} is {report.get(name)!r}, expected {current!r}")
+
+        # The report must describe the file the manifest describes. read_runs
+        # has checked these two manifest fields exist with the right type:
+        # the run has a seed range only if they do.
+        manifest = run.inputs.manifest
+        for name in ("examples", "examples_sha256"):
+            if not same_value(report.get(name), manifest[name]):
+                reasons.append(f"{name} is {report.get(name)!r}, but the manifest says {manifest[name]!r}")
+
+        # The file on disk must still be the one the manifest describes. This
+        # catches a file replaced after the check, when the manifest and the
+        # report both still describe the old one.
+        current_sha256 = file_sha256(run.path / EXAMPLES_FILE)
+        if current_sha256 != manifest["examples_sha256"]:
+            reasons.append(
+                f"{EXAMPLES_FILE} SHA-256 is now {current_sha256}, "
+                f"but the manifest says {manifest['examples_sha256']}"
+            )
+
+        tokens_total = report.get("tokens_total")
+        if not is_whole_number(tokens_total):
+            reasons.append(f"tokens_total is {tokens_total!r}, not a whole number")
+
+        if reasons:
+            failures.add(
+                f"{run.path}: report is out of date: run check_sft_dataset.py again ({'; '.join(reasons)})"
+            )
+            continue
+        totals[run.path] = RunTotals(examples=manifest["examples"], tokens=tokens_total)
+    return totals
+
+
+def same_value(value: object, expected: object) -> bool:
+    """Return whether a JSON value equals the expected value, type included.
+
+    Plain == is too loose for JSON: Python treats true as equal to 1, and
+    24576.0 as equal to 24576. A report holding either was not written by
+    the dataset check, so it should not match.
+    """
+
+    return type(value) is type(expected) and value == expected
+
+
+def file_sha256(path: Path) -> str:
+    """Return the hex SHA-256 of a file's exact bytes.
+
+    The same fingerprint the dataset check records, read HASH_CHUNK_BYTES at
+    a time. Example: a file holding the 3 bytes "abc" gives
+    ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad.
+    """
+
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        while chunk := file.read(HASH_CHUNK_BYTES):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
