@@ -24,11 +24,12 @@ the python/ directory, as a module like the other scripts:
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
 import hashlib
-from pathlib import Path
 import sys
-from typing import NamedTuple, Sequence
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import NamedTuple
 
 from orrery.config import HEURISTIC_V2_OPPONENT, LINEUP_SEPARATOR, RANDOM_V1_OPPONENT, SeedRange
 from orrery.jsonio import read_json_object
@@ -61,6 +62,7 @@ from scripts.check_sft_dataset import (
 # imports run one way only.
 from scripts.sft_split_report import LineupRun, LineupShare, SplitReport, write_split_report
 
+
 @dataclass(frozen=True)
 class Bot:
     """One opponent bot of the game mix."""
@@ -78,7 +80,9 @@ class Bot:
 # it already has them, so the project spells each bot one way.
 V2 = Bot(short_name="v2", spec=HEURISTIC_V2_OPPONENT)
 # The same bot, but making a random move instead on half of its turns.
-V2_EPSILON = Bot(short_name="v2-epsilon", spec="heuristic-v2:candidates=4,enemy_bonus=1,epsilon=0.5,margin=0.1")
+V2_EPSILON = Bot(
+    short_name="v2-epsilon", spec="heuristic-v2:candidates=4,enemy_bonus=1,epsilon=0.5,margin=0.1"
+)
 RANDOM = Bot(short_name="random", spec=RANDOM_V1_OPPONENT)
 
 

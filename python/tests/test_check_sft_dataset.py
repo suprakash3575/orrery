@@ -7,9 +7,9 @@ reads what it reports.
 
 from __future__ import annotations
 
-from dataclasses import fields
 import hashlib
 import json
+from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
@@ -255,7 +255,9 @@ def test_token_limit_boundary(tmp_path: Path, stub_tokenizer, tokens: int) -> No
         assert report.failures == []
     else:
         assert not report.passed
-        assert report.failures == [f"seed 0 (seat 0, turn 0) is {tokens:,} tokens, over the {TOKEN_LIMIT:,} limit"]
+        assert report.failures == [
+            f"seed 0 (seat 0, turn 0) is {tokens:,} tokens, over the {TOKEN_LIMIT:,} limit"
+        ]
 
 
 @pytest.mark.parametrize("missing_file", [MANIFEST_FILE, EXAMPLES_FILE])

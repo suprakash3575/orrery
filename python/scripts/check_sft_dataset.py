@@ -21,12 +21,13 @@ a module like the other scripts, with the `llm` dependency group:
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict, dataclass, field
 import hashlib
 import json
-from pathlib import Path
 import sys
-from typing import Any, NamedTuple, Sequence
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, NamedTuple
 
 from orrery.config import SeedRange, load_run_config
 from orrery.jsonio import read_json_object, write_text_atomic
@@ -382,9 +383,7 @@ def check_manifest(inputs: RunInputs, failures: Failures) -> SeedRange | None:
         )
 
     if manifest["board_format"] != BOARD_FORMAT:
-        failures.add(
-            f"{MANIFEST_FILE}: board_format is {manifest['board_format']!r}, not {BOARD_FORMAT!r}"
-        )
+        failures.add(f"{MANIFEST_FILE}: board_format is {manifest['board_format']!r}, not {BOARD_FORMAT!r}")
 
     return run_range if failures.count == problems_before else None
 
@@ -776,7 +775,7 @@ def format_report_markdown(report: CheckReport) -> str:
     a dash.
     """
 
-    def count(value: int | float | None) -> str:
+    def count(value: float | None) -> str:
         # Thousands separators: 98000000 becomes "98,000,000". Float values
         # (tokens_per_seed) are rounded to a whole number.
         return "—" if value is None else f"{value:,.0f}"
@@ -786,8 +785,10 @@ def format_report_markdown(report: CheckReport) -> str:
     lines = [
         f"# SFT dataset check: {report.split} — {'PASSED' if report.passed else 'FAILED'}",
         "",
-        f"Tokenizer {report.tokenizer_repo} @ {report.tokenizer_revision}, "
-        f"{report.prompt_version}, token limit {report.token_limit:,}.",
+        (
+            f"Tokenizer {report.tokenizer_repo} @ {report.tokenizer_revision}, "
+            f"{report.prompt_version}, token limit {report.token_limit:,}."
+        ),
         "",
         "| Measure | Value |",
         "|---|---|",

@@ -15,8 +15,8 @@ import each other fail to load in Python ("circular import").
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
 import json
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from orrery.jsonio import write_text_atomic
@@ -158,8 +158,10 @@ def format_split_report_markdown(report: SplitReport) -> str:
     lines = [
         f"# SFT split check: {report.split} — {'PASSED' if report.passed else 'FAILED'}",
         "",
-        f"Tokenizer {report.tokenizer_repo} @ {report.tokenizer_revision}, "
-        f"{report.prompt_version}, token limit {report.token_limit:,}.",
+        (
+            f"Tokenizer {report.tokenizer_repo} @ {report.tokenizer_revision}, "
+            f"{report.prompt_version}, token limit {report.token_limit:,}."
+        ),
         "",
         "## Runs",
         "",
@@ -176,8 +178,10 @@ def format_split_report_markdown(report: SplitReport) -> str:
         )
     else:
         lines += [
-            "| Lineup | Planned share of seeds | Examples | Actual share of examples "
-            "| Tokens | Actual share of tokens |",
+            (
+                "| Lineup | Planned share of seeds | Examples | Actual share of examples "
+                "| Tokens | Actual share of tokens |"
+            ),
             "|---|---|---|---|---|---|",
         ]
         for row in report.shares:
@@ -193,8 +197,10 @@ def format_split_report_markdown(report: SplitReport) -> str:
         example_total = 1.0 if report.split_examples else None
         token_total = 1.0 if report.split_tokens else None
         lines += [
-            f"| Split total | {percent(planned_total)} | {count(report.split_examples)} "
-            f"| {percent(example_total)} | {count(report.split_tokens)} | {percent(token_total)} |",
+            (
+                f"| Split total | {percent(planned_total)} | {count(report.split_examples)} "
+                f"| {percent(example_total)} | {count(report.split_tokens)} | {percent(token_total)} |"
+            ),
             "",
             "Planned and actual shares differ because games and boards differ in length.",
         ]
