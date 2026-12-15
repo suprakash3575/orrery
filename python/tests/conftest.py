@@ -62,6 +62,42 @@ Controller = Callable[
 ResetHook = Callable[[Sequence[Episode]], None]
 
 
+class StubTokenizer:
+    """A stand-in for the real tokenizer, so LLM tests need no download.
+
+    It gives one token per character: the ID of a character is its Unicode
+    number plus one, so "a" (97) becomes 98. The end token is ID 0, which no
+    character can produce, so a test can count end tokens exactly.
+
+    It also records every encode() call. Comparing IDs alone cannot show
+    whether the board and move were encoded separately: with one token per
+    character, encoding them together gives the same IDs. The record can.
+    """
+
+    def __init__(self) -> None:
+        # name_or_path is what the real tokenizer reports as its source; error
+        # messages name it.
+        self.name_or_path = "stub"
+        # eos_token_id is the end token's ID. A test sets it to None to act
+        # like a tokenizer that has no end token.
+        self.eos_token_id: int | None = 0
+        # calls holds (text, add_special_tokens) for each encode(), in order.
+        self.calls: list[tuple[str, bool]] = []
+
+    def encode(self, text: str, add_special_tokens: bool = True) -> list[int]:
+        """Record the call, then return one ID per character."""
+
+        self.calls.append((text, add_special_tokens))
+        return [ord(character) + 1 for character in text]
+
+
+@pytest.fixture
+def stub_tokenizer() -> StubTokenizer:
+    """Give each test a fresh stub, so recorded calls never carry over."""
+
+    return StubTokenizer()
+
+
 @pytest.fixture(scope="session")
 def env_command(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, ...]:
     """Build one isolated environment executable for Python integration tests.
