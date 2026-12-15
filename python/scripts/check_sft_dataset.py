@@ -345,7 +345,11 @@ def read_manifest(path: Path) -> tuple[dict[str, Any], str]:
         raise CannotStart(f"{MANIFEST_FILE} cannot be read: {path}: {error}") from error
     try:
         manifest = json.loads(data)
-    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+    # ValueError, not only JSONDecodeError: Python also raises a plain
+    # ValueError for a whole number longer than its digit limit (4,300
+    # digits by default). JSONDecodeError and UnicodeDecodeError are both
+    # kinds of ValueError, so this one catch covers all three.
+    except ValueError as error:
         raise CannotStart(f"{MANIFEST_FILE} is invalid JSON: {path}") from error
     if not isinstance(manifest, dict):
         raise CannotStart(f"{MANIFEST_FILE} must be a JSON object")
@@ -373,7 +377,9 @@ def read_game_records(path: Path) -> tuple[list[dict[str, Any]], str]:
     for number, line in enumerate(text.splitlines(), start=1):
         try:
             record = json.loads(line)
-        except json.JSONDecodeError as error:
+        # ValueError also covers a whole number over Python's digit limit
+        # (see read_manifest).
+        except ValueError as error:
             raise CannotStart(f"{GAMES_FILE} line {number} is not valid JSON") from error
         if not isinstance(record, dict):
             raise CannotStart(f"{GAMES_FILE} line {number} is not a JSON object")
@@ -414,6 +420,13 @@ def check_manifest(inputs: RunInputs, failures: Failures) -> SeedRange | None:
     seed_start, seeds = manifest["seed_start"], manifest["seeds"]
     if seeds <= 0:
         failures.add(f"{MANIFEST_FILE}: seeds must be above 0, not {seeds}")
+        return None
+    # A run can have no examples (no game had a turn with anything to
+    # decide, so there was nothing to save), but never fewer than none.
+    # Rejected here, so every later check can rely on examples >= 0 (the
+    # token bounds in the split check do).
+    if manifest["examples"] < 0:
+        failures.add(f"{MANIFEST_FILE}: examples must be 0 or more, not {manifest['examples']}")
         return None
     run_range = SeedRange(seed_start, seed_start + seeds)
 

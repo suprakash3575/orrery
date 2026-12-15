@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from dataclasses import fields
 from pathlib import Path
 from typing import Any
@@ -204,6 +205,13 @@ FAILURE_CASES = [
         f"seed 0 (seat 0, turn 0): lineup 'random-v1' differs from the manifest's opponent {OPPONENT!r}",
         id="lineup-not-manifest-opponent",
     ),
+    pytest.param(
+        {},
+        {},
+        {"examples": -1},
+        f"{MANIFEST_FILE}: examples must be 0 or more, not -1",
+        id="manifest-negative-example-count",
+    ),
 ]
 
 
@@ -304,6 +312,57 @@ def test_token_limit_boundary(tmp_path: Path, stub_tokenizer, tokens: int) -> No
         assert report.failures == [
             f"seed 0 (seat 0, turn 0) is {tokens:,} tokens, over the {TOKEN_LIMIT:,} limit"
         ]
+
+
+# DIGIT_LIMIT is the digit limit the oversized-number test sets, so the test
+# doesn't depend on the interpreter's own setting.
+DIGIT_LIMIT = 4300
+
+
+@pytest.fixture
+def known_digit_limit():
+    """Python's limit on digits in a whole number, set to DIGIT_LIMIT for one test.
+
+    Python refuses to turn text with more digits than this into a whole
+    number, and json.loads then raises a plain ValueError. The limit can be
+    changed by the interpreter's settings, so the test sets it rather than
+    assuming the default, and restores it afterwards.
+    """
+
+    previous = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(DIGIT_LIMIT)
+    yield
+    sys.set_int_max_str_digits(previous)
+
+
+@pytest.mark.parametrize(
+    ("file_name", "expected"),
+    [
+        pytest.param(MANIFEST_FILE, f"{MANIFEST_FILE} is invalid JSON", id="manifest"),
+        pytest.param(GAMES_FILE, f"{GAMES_FILE} line 3 is not valid JSON", id="games-line-3"),
+    ],
+)
+def test_too_long_number_cannot_start(
+    tmp_path: Path, stub_tokenizer, known_digit_limit, file_name: str, expected: str
+) -> None:
+    """A whole number one digit over the limit stops the check with CannotStart, naming where.
+
+    Without the fix it escaped as a traceback. For games.jsonl the bad record
+    is on line 3, and the message must say so, to find the bad record.
+    """
+
+    write_run(tmp_path, default_examples(), default_games())
+    too_long = '{"seeds": ' + "9" * (DIGIT_LIMIT + 1) + "}"
+    path = tmp_path / file_name
+    if file_name == GAMES_FILE:
+        lines = path.read_text().splitlines()
+        lines[2] = too_long  # line 3
+        path.write_text("\n".join(lines) + "\n")
+    else:
+        path.write_text(too_long + "\n")
+
+    with pytest.raises(CannotStart, match=expected):
+        check_dataset(tmp_path, "train", stub_tokenizer, DEFAULT_CONFIG)
 
 
 @pytest.mark.parametrize("missing_file", [MANIFEST_FILE, EXAMPLES_FILE])

@@ -183,8 +183,9 @@ CURRENT_COUNTING = {
 # INCOMPLETE_MESSAGE is the one failure in the report mark_split_incomplete
 # writes: the split check was started but has not finished.
 INCOMPLETE_MESSAGE = (
-    "the split check did not finish: a dataset check failed or was stopped before "
-    "the runs were checked together. Fix that run, then run make sft-check again."
+    "the split check did not finish: make sft-check stopped before the runs were checked "
+    "together (RUNS matched no run, or a dataset check failed or was stopped). "
+    "Fix that, then run make sft-check again."
 )
 
 # HASH_CHUNK_BYTES is how much of examples.jsonl file_sha256 reads at a time:
@@ -480,7 +481,8 @@ def check_reports(runs: list[RunDirectory], split: str, failures: Failures) -> d
     - manifest.json and games.jsonl are still the bytes the dataset check
       read: its verdict depended on them too (each example's lineup against
       the manifest's opponent, each turn against its game's finish_turn);
-    - its tokens_total is possible for its example count (see below).
+    - its tokens_total is possible for its example count and its longest
+      example (see below).
 
     It never recounts quietly. A file that changed by accident must be
     looked at before it is used, so each rejected report records one
@@ -569,20 +571,45 @@ def check_reports(runs: list[RunDirectory], split: str, failures: Failures) -> d
                     f"{file_name} SHA-256 is now {current}, but the report says {report.get(name)!r}"
                 )
 
-        # Every training sequence is at least 1 token (its end token) and at
-        # most TOKEN_LIMIT (the check passed, so none was longer). So a run
-        # of N examples has between N and N * TOKEN_LIMIT tokens. Example:
-        # 4 examples give 4 to 98,304 tokens; -1 or 3 cannot be right.
+        # The token total must fit the report's own longest example L. Each
+        # training sequence is at least 1 token (its end token alone) and at
+        # most L, and L itself is at most TOKEN_LIMIT (the check passed). So
+        # with N examples:
+        # - the smallest total is one example of L tokens and N - 1 of 1
+        #   token: L + N - 1;
+        # - the largest is all N at L tokens: N * L.
+        # Example: 8 examples with the longest at 1,605 tokens must total
+        # 1,612 to 12,840. A total of 8 cannot be right, though it is at
+        # least 1 token per example.
         tokens_total = report.get("tokens_total")
-        examples = manifest["examples"]
-        lowest, highest = examples, examples * TOKEN_LIMIT
-        if not is_whole_number(tokens_total):
+        examples = manifest["examples"]  # 0 or more: check_manifest rejects less
+        if "tokens_longest" not in report:
+            # Checked apart from its value: .get() would give None for a
+            # missing key too, and None (null) is what an empty run's report
+            # holds, so a missing key would pass as an empty run.
+            reasons.append("tokens_longest is missing")
+        elif not is_whole_number(tokens_total):
             reasons.append(f"tokens_total is {tokens_total!r}, not a whole number")
-        elif not lowest <= tokens_total <= highest:
-            reasons.append(
-                f"tokens_total is {tokens_total:,}, but {examples:,} examples "
-                f"must have {lowest:,} to {highest:,} tokens"
-            )
+        elif examples == 0:
+            # An empty run has no tokens, and no longest example (null).
+            if tokens_total != 0 or report["tokens_longest"] is not None:
+                reasons.append(
+                    f"tokens_total is {tokens_total!r} and tokens_longest is "
+                    f"{report['tokens_longest']!r}, but the run has no examples"
+                )
+        else:
+            # !r, not :, for the longest: a value such as the text "100" then
+            # shows its quotes, so it can't be mistaken for the number 100.
+            longest = report["tokens_longest"]
+            if not is_whole_number(longest) or not 1 <= longest <= TOKEN_LIMIT:
+                reasons.append(f"tokens_longest is {longest!r}, not between 1 and {TOKEN_LIMIT:,}")
+            else:
+                lowest, highest = longest + examples - 1, examples * longest
+                if not lowest <= tokens_total <= highest:
+                    reasons.append(
+                        f"tokens_total is {tokens_total:,}, but {examples:,} examples with the "
+                        f"longest at {longest:,} tokens must have {lowest:,} to {highest:,}"
+                    )
 
         if reasons:
             failures.add(
@@ -738,9 +765,10 @@ def mark_split_incomplete(split: str, out_dir: Path) -> SplitReport:
     """Replace the split report with one that says the check has not finished.
 
     make sft-check calls this (through --mark-incomplete) before it checks
-    any run. Without it, a rerun that stops early, because a dataset check
-    failed or someone pressed Ctrl-C, would leave the previous run's report
-    in place, and it could still say PASSED. With it, the report says
+    any run, and before it checks that RUNS matched any run. Without it, a
+    rerun that stops early, because RUNS matched nothing (the run folders
+    were moved), a dataset check failed, or someone pressed Ctrl-C, would
+    leave the previous run's report in place, and it could still say PASSED. With it, the report says
     PASSED only if the latest run got all the way to the split check, which
     then replaces this one with the real result.
 

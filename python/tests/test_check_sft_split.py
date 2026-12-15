@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -34,6 +36,7 @@ import pytest
 
 from orrery.llm.sequence import PROMPT_VERSION
 from orrery.llm.tokenizer import TOKEN_LIMIT, TOKENIZER_REPO, TOKENIZER_REVISION
+from orrery.paths import REPOSITORY_ROOT
 from scripts.check_sft_dataset import (
     BOARD_FORMAT,
     DEFAULT_CONFIG,
@@ -94,11 +97,26 @@ def write_run(run_dir: Path, lineup: Lineup, seed_start: int, examples: int, tok
         "board_format": BOARD_FORMAT,
     }
     (run_dir / MANIFEST_FILE).write_text(json.dumps(manifest))
-    write_report(run_dir, tokens)
+    write_report(run_dir, tokens, usual_longest(examples, tokens))
 
 
-def write_report(run_dir: Path, tokens: int) -> None:
+def usual_longest(examples: int, tokens: int) -> int | None:
+    """A longest-example length that fits a run's example count and token total.
+
+    The total divided by the example count, rounded up. The split check
+    requires longest + examples - 1 <= tokens <= examples * longest, and this
+    fits every run in the docstring's table. Example: 300 tokens over 4
+    examples gives 75, and 75 + 3 = 78 <= 300 <= 4 * 75 = 300. An empty run
+    has no longest example: None, written to JSON as null.
+    """
+
+    return None if examples == 0 else -(-tokens // examples)
+
+
+def write_report(run_dir: Path, tokens: int, longest: int | None) -> None:
     """Write the check-report.json a passing dataset check of the run's files would.
+
+    tokens and longest are the report's tokens_total and tokens_longest.
 
     It records the fingerprints of examples.jsonl, manifest.json and
     games.jsonl as they are on disk now. Calling it again after changing
@@ -120,20 +138,21 @@ def write_report(run_dir: Path, tokens: int) -> None:
         "manifest_sha256": sha256_of(run_dir / MANIFEST_FILE),
         "games_sha256": sha256_of(run_dir / GAMES_FILE),
         "tokens_total": tokens,
+        "tokens_longest": longest,
     }
     (run_dir / REPORT_JSON_FILE).write_text(json.dumps(report))
 
 
 def recheck(run_dir: Path) -> None:
-    """Rewrite a run's report for its files as they are now, keeping its token total.
+    """Rewrite a run's report for its files as they are now, keeping its token counts.
 
     Used by cases that break the games on purpose: the dataset check is
     pictured as having run on the broken file, so only the split check's own
     checks can catch the problem.
     """
 
-    tokens = json.loads((run_dir / REPORT_JSON_FILE).read_text())["tokens_total"]
-    write_report(run_dir, tokens)
+    report = json.loads((run_dir / REPORT_JSON_FILE).read_text())
+    write_report(run_dir, report["tokens_total"], report["tokens_longest"])
 
 
 def write_split(root: Path) -> list[Path]:
@@ -360,22 +379,24 @@ def test_problem_fails_and_is_named(tmp_path: Path, break_split: Callable[[list[
 @pytest.mark.parametrize(
     ("tokens", "accepted"),
     [
-        pytest.param(4 - 1, False, id="below-one-token-per-example"),
-        pytest.param(4, True, id="one-token-per-example"),
-        pytest.param(4 * TOKEN_LIMIT, True, id="every-example-at-the-limit"),
-        pytest.param(4 * TOKEN_LIMIT + 1, False, id="above-the-limit"),
+        pytest.param(102, False, id="below-longest-plus-one-token-each"),
+        pytest.param(103, True, id="longest-plus-one-token-each"),
+        pytest.param(400, True, id="every-example-at-the-longest"),
+        pytest.param(401, False, id="above-every-example-at-the-longest"),
     ],
 )
 def test_token_total_bounds(tmp_path: Path, tokens: int, accepted: bool) -> None:
-    """A run's tokens_total must be possible for its example count.
+    """A run's tokens_total must be possible for its example count and longest example.
 
-    The first run has 4 examples. Each training sequence is at least 1 token
-    (its end token) and at most TOKEN_LIMIT, so its total must lie between
-    4 and 4 * TOKEN_LIMIT, both included.
+    The first run has 4 examples, and its report says the longest is 100
+    tokens. The smallest possible total is that one example plus 3 of 1
+    token each (the end token alone): 100 + 3 = 103. The largest is all 4 at
+    100: 400. The longest stays 100 in every case, so only the total
+    changes and the bounds stay 103 to 400.
     """
 
     run_dirs = write_split(tmp_path)
-    write_report(run_dirs[0], tokens)
+    write_report(run_dirs[0], tokens, longest=100)
 
     passed, saved, _ = run_split_check(run_dirs, tmp_path / "reports")
 
@@ -383,9 +404,64 @@ def test_token_total_bounds(tmp_path: Path, tokens: int, accepted: bool) -> None
         assert passed
         assert saved["shares"][0]["tokens"] == tokens
     else:
-        reason = f"tokens_total is {tokens:,}, but 4 examples must have 4 to {4 * TOKEN_LIMIT:,} tokens"
+        reason = (
+            f"tokens_total is {tokens:,}, but 4 examples with the longest at 100 tokens must have 103 to 400"
+        )
         assert not passed
         assert saved["failures"] == [out_of_date(run_dirs[0], reason)]
+
+
+def test_longest_over_the_limit_fails(tmp_path: Path) -> None:
+    """A longest example over TOKEN_LIMIT can't come from a passing check.
+
+    The message shows the value with repr (!r), not with thousands
+    separators, so a malformed value such as the text "100" would still show
+    its quotes.
+    """
+
+    run_dirs = write_split(tmp_path)
+    write_report(run_dirs[0], 300, longest=TOKEN_LIMIT + 1)
+
+    passed, saved, _ = run_split_check(run_dirs, tmp_path / "reports")
+
+    reason = f"tokens_longest is {TOKEN_LIMIT + 1}, not between 1 and {TOKEN_LIMIT:,}"
+    assert reason == "tokens_longest is 24577, not between 1 and 24,576"
+    assert not passed
+    assert saved["failures"] == [out_of_date(run_dirs[0], reason)]
+
+
+@pytest.mark.parametrize(
+    "remove_key",
+    [pytest.param(False, id="explicit-null-passes"), pytest.param(True, id="missing-key-fails")],
+)
+def test_empty_run_tokens_longest(tmp_path: Path, remove_key: bool) -> None:
+    """An empty run's report passes with "tokens_longest": null, and fails without the key.
+
+    The first run is rewritten with 0 examples and 0 tokens, so its report
+    holds "tokens_longest": null, as the dataset check writes for a run with
+    no examples. report.get() can't tell that null from a missing key, so
+    this pair checks that the split check looks for the key itself.
+    """
+
+    run_dirs = write_split(tmp_path)
+    write_run(run_dirs[0], GAME_MIX[0], 0, examples=0, tokens=0)
+    report_path = run_dirs[0] / REPORT_JSON_FILE
+    report = json.loads(report_path.read_text())
+    assert report["tokens_longest"] is None
+    if remove_key:
+        del report["tokens_longest"]
+        report_path.write_text(json.dumps(report))
+
+    passed, saved, _ = run_split_check(run_dirs, tmp_path / "reports")
+
+    if remove_key:
+        assert not passed
+        assert saved["failures"] == [out_of_date(run_dirs[0], "tokens_longest is missing")]
+    else:
+        assert passed
+        first = saved["shares"][0]
+        assert (first["examples"], first["tokens"]) == (0, 0)
+        assert (first["example_share"], first["token_share"]) == (0.0, 0.0)
 
 
 def test_unfinished_rerun_replaces_a_passing_report(tmp_path: Path) -> None:
@@ -409,6 +485,50 @@ def test_unfinished_rerun_replaces_a_passing_report(tmp_path: Path) -> None:
     assert saved["shares"] is None
     assert markdown.startswith("# SFT split check: train — FAILED\n")
     assert INCOMPLETE_MESSAGE in markdown
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
+def test_make_rerun_with_no_runs_leaves_no_passing_report(tmp_path: Path) -> None:
+    """A make sft-check rerun whose RUNS matches nothing replaces a PASSED report.
+
+    The first check passes and writes PASSED. The rerun's RUNS matches no
+    folder, as when the run folders were moved away. It must stop for that
+    reason, and both report files must then say the check did not finish.
+
+    This runs make itself, not the marker function, because the bug was in
+    the order of the Makefile's lines. No tokenizer is needed: make stops
+    before any dataset check.
+    """
+
+    out_dir = tmp_path / "reports"
+    passed, _, _ = run_split_check(write_split(tmp_path), out_dir)
+    assert passed
+
+    result = subprocess.run(
+        [
+            "make",
+            "--no-print-directory",
+            "sft-check",
+            "SPLIT=train",
+            f"RUNS={tmp_path}/moved-away/*",
+            f"SFT_OUT={out_dir}",
+        ],
+        cwd=REPOSITORY_ROOT,
+        capture_output=True,
+        text=True,
+        # make is expected to fail here; the exit code is checked below.
+        check=False,
+    )
+
+    assert result.returncode == 2
+    # The right failure: make returns 2 for any failed recipe line.
+    assert "matched no run directories" in result.stderr
+    saved = json.loads((out_dir / SPLIT_REPORT_JSON_FILE).read_text())
+    assert saved["passed"] is False
+    assert saved["failures"] == [INCOMPLETE_MESSAGE]
+    # The Markdown was the other stale file in the original finding.
+    markdown = (out_dir / SPLIT_REPORT_MARKDOWN_FILE).read_text()
+    assert markdown.startswith("# SFT split check: train — FAILED\n")
 
 
 def test_game_mix_opponents_match_go() -> None:
