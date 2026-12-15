@@ -129,6 +129,10 @@ def test_correct_run_passes(tmp_path: Path, stub_tokenizer) -> None:
     assert report.failures == []
     assert report.examples == 4
     assert report.examples_sha256 == sha256
+    # The fingerprints of the other two files the verdict depends on, so the
+    # split check can tell later whether either changed.
+    assert report.manifest_sha256 == hashlib.sha256((tmp_path / MANIFEST_FILE).read_bytes()).hexdigest()
+    assert report.games_sha256 == hashlib.sha256((tmp_path / GAMES_FILE).read_bytes()).hexdigest()
     assert report.examples_measured == 4
     # The token counts, sorted: [22, 32, 44, 54] (see default_examples).
     assert report.tokens_total == 22 + 32 + 44 + 54
@@ -231,6 +235,48 @@ def test_problem_fails_and_is_named(
     saved = read_report_json(tmp_path)
     assert saved["passed"] is False
     assert saved["failures"] == report.failures
+
+
+def test_every_failure_is_listed(tmp_path: Path, stub_tokenizer) -> None:
+    """All 101 problems are in check-report.json; the Markdown shows the first 100.
+
+    Each example has the wrong lineup, at its own turn (0 to 100) of one long
+    game, so each failure names a different example. The 101st must still be
+    traceable from the JSON report.
+    """
+
+    turns = 101
+    examples = [
+        {
+            "seed": 0,
+            "seat": 0,
+            "turn": turn,
+            "lineup": "random-v1",
+            "format": BOARD_FORMAT,
+            "board": "b",
+            "move": "hold",
+        }
+        for turn in range(turns)
+    ]
+    games = default_games()
+    # default_games() starts with seed 0, seat 0. Make that game long enough
+    # that every turn 0 to 100 is inside it, so the lineup is the only
+    # problem.
+    games[0]["finish_turn"] = turns
+    write_run(tmp_path, examples, games)
+
+    report = check_dataset(tmp_path, "train", stub_tokenizer, DEFAULT_CONFIG)
+
+    def lineup_failure(turn: int) -> str:
+        return f"seed 0 (seat 0, turn {turn}): lineup 'random-v1' differs from the manifest's opponent {OPPONENT!r}"
+
+    assert report.failure_count == turns
+    assert report.failures == [lineup_failure(turn) for turn in range(turns)]
+    assert read_report_json(tmp_path)["failures"][-1] == lineup_failure(100)
+    markdown = (tmp_path / REPORT_MARKDOWN_FILE).read_text()
+    assert f"Showing the first 100 of 101. {REPORT_JSON_FILE} lists all of them." in markdown
+    assert f"- {lineup_failure(99)}\n" in markdown
+    assert lineup_failure(100) not in markdown
 
 
 @pytest.mark.parametrize("tokens", [TOKEN_LIMIT, TOKEN_LIMIT + 1])

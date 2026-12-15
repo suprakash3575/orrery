@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from orrery.config import SeedRange, load_run_config
-from orrery.jsonio import read_json_object, write_text_atomic
+from orrery.jsonio import write_text_atomic
 from orrery.llm.sequence import PROMPT_VERSION, build_training_sequence
 from orrery.llm.tokenizer import TOKEN_LIMIT, TOKENIZER_REPO, TOKENIZER_REVISION
 from orrery.paths import REPOSITORY_ROOT
@@ -55,10 +55,11 @@ EXAMPLES_FILE = "examples.jsonl"
 REPORT_JSON_FILE = "check-report.json"
 REPORT_MARKDOWN_FILE = "check-report.md"
 
-# MAX_STORED_FAILURES caps how many problems the report lists one by one. A
-# badly broken file could otherwise produce one line per example; the report
-# still gives the full count.
-MAX_STORED_FAILURES = 100
+# MARKDOWN_FAILURES_SHOWN is how many problems a Markdown report lists one by
+# one. The JSON report lists every problem, so each one can be traced to its
+# example; the Markdown page, read by a person, shows only the first ones. A
+# badly broken file can have one problem per example.
+MARKDOWN_FAILURES_SHOWN = 100
 
 
 class CannotStart(Exception):
@@ -77,19 +78,18 @@ class Failures:
     as it can instead of stopping at the first.
     """
 
-    # count is the number of problems found, including those not stored.
+    # count is the number of problems found: always len(stored).
     count: int = 0
-    # stored holds the first MAX_STORED_FAILURES problem descriptions, in the
-    # order found. Each names what it is about, such as the example's seed,
-    # seat and turn.
+    # stored holds every problem description, in the order found. Each names
+    # what it is about, such as the example's seed, seat and turn, so that
+    # even the 101st problem can be traced to its example.
     stored: list[str] = field(default_factory=list)
 
     def add(self, message: str) -> None:
         """Record one problem."""
 
         self.count += 1
-        if len(self.stored) < MAX_STORED_FAILURES:
-            self.stored.append(message)
+        self.stored.append(message)
 
 
 @dataclass(frozen=True)
@@ -100,6 +100,12 @@ class RunInputs:
     manifest: dict[str, Any]
     # games holds the records of games.jsonl, one per seat-game, in file order.
     games: list[dict[str, Any]]
+    # manifest_sha256 and games_sha256 are the hex SHA-256 of the exact bytes
+    # of manifest.json and games.jsonl that manifest and games were parsed
+    # from. The report records them, so the split check can tell later
+    # whether either file changed after this check judged it.
+    manifest_sha256: str
+    games_sha256: str
     # split is the requested split's name, "train" or "validation".
     split: str
     # split_range is the requested split's seed range, from the run config.
@@ -206,6 +212,13 @@ class CheckReport:
     # not read, because the manifest was wrong.
     examples: int
     examples_sha256: str
+    # manifest_sha256 and games_sha256 are the SHA-256 of manifest.json and
+    # games.jsonl as this check read them. The verdict depends on them too:
+    # each example's lineup is compared with the manifest's opponent, and
+    # its turn with its game's finish_turn. So the split check reuses this
+    # report only while both files are still byte-for-byte the same.
+    manifest_sha256: str
+    games_sha256: str
 
     # The measurements, over every example that was tokenized. Token counts
     # are of the full training sequence, end token included.
@@ -233,8 +246,8 @@ class CheckReport:
     # game's thirds hold few turns.
     examples_by_third_of_completed_game: dict[str, int]
 
-    # The problems. failure_count is every problem found; failures lists the
-    # first MAX_STORED_FAILURES of them, in the order found.
+    # The problems. failure_count is how many were found, and failures lists
+    # every one of them, in the order found.
     failure_count: int
     failures: list[str]
 
@@ -297,30 +310,62 @@ def read_inputs(run_dir: Path, split: str, config_path: Path) -> RunInputs:
         raise CannotStart(f"run config {config_path} cannot be read: {error}") from error
     split_range = config.training_seeds if split == "train" else config.validation_seeds
 
-    # The manifest. read_json_object already says whether the file is
-    # missing, is not JSON, or is not a JSON object.
-    try:
-        manifest = read_json_object(run_dir / MANIFEST_FILE, MANIFEST_FILE)
-    except ValueError as error:
-        raise CannotStart(str(error)) from error
-
-    games = read_game_records(run_dir / GAMES_FILE)
+    manifest, manifest_sha256 = read_manifest(run_dir / MANIFEST_FILE)
+    games, games_sha256 = read_game_records(run_dir / GAMES_FILE)
 
     # examples.jsonl is opened only by read_examples, but without it there is
     # nothing to check, so find that out now.
     if not (run_dir / EXAMPLES_FILE).is_file():
         raise CannotStart(f"{EXAMPLES_FILE} is missing: {run_dir / EXAMPLES_FILE}")
 
-    return RunInputs(manifest=manifest, games=games, split=split, split_range=split_range)
+    return RunInputs(
+        manifest=manifest,
+        games=games,
+        manifest_sha256=manifest_sha256,
+        games_sha256=games_sha256,
+        split=split,
+        split_range=split_range,
+    )
 
 
-def read_game_records(path: Path) -> list[dict[str, Any]]:
-    """Read games.jsonl: one JSON object per line, one line per seat-game."""
+def read_manifest(path: Path) -> tuple[dict[str, Any], str]:
+    """Read manifest.json; return it and the SHA-256 of its bytes.
+
+    The file is read once, and both the hash and the parsed manifest come
+    from those same bytes. Reading it twice (once to hash, once to parse)
+    could hash one version of the file and check another, if it changed in
+    between.
+    """
 
     try:
-        text = path.read_text()
+        data = path.read_bytes()
+    except FileNotFoundError as error:
+        raise CannotStart(f"{MANIFEST_FILE} is missing: {path}") from error
+    except OSError as error:
+        raise CannotStart(f"{MANIFEST_FILE} cannot be read: {path}: {error}") from error
+    try:
+        manifest = json.loads(data)
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise CannotStart(f"{MANIFEST_FILE} is invalid JSON: {path}") from error
+    if not isinstance(manifest, dict):
+        raise CannotStart(f"{MANIFEST_FILE} must be a JSON object")
+    return manifest, hashlib.sha256(data).hexdigest()
+
+
+def read_game_records(path: Path) -> tuple[list[dict[str, Any]], str]:
+    """Read games.jsonl: one JSON object per line, one line per seat-game.
+
+    Returns the records and the SHA-256 of the file's bytes, both from one
+    read of the file, as read_manifest does.
+    """
+
+    try:
+        data = path.read_bytes()
+        text = data.decode()
     except OSError as error:
         raise CannotStart(f"{GAMES_FILE} cannot be read: {path}: {error}") from error
+    except UnicodeDecodeError as error:
+        raise CannotStart(f"{GAMES_FILE} is not UTF-8 text: {path}") from error
 
     records: list[dict[str, Any]] = []
     # Line numbers start at 1, as an editor shows them, so a message points
@@ -333,7 +378,7 @@ def read_game_records(path: Path) -> list[dict[str, Any]]:
         if not isinstance(record, dict):
             raise CannotStart(f"{GAMES_FILE} line {number} is not a JSON object")
         records.append(record)
-    return records
+    return records, hashlib.sha256(data).hexdigest()
 
 
 def check_manifest(inputs: RunInputs, failures: Failures) -> SeedRange | None:
@@ -696,6 +741,8 @@ def build_report(split: str, inputs: RunInputs, stats: ExampleStats, failures: F
         token_limit=TOKEN_LIMIT,
         examples=stats.lines,
         examples_sha256=stats.sha256,
+        manifest_sha256=inputs.manifest_sha256,
+        games_sha256=inputs.games_sha256,
         examples_measured=measured,
         tokens_total=sum(counts),
         tokens_median=nearest_rank(counts, 50),
@@ -812,15 +859,38 @@ def format_report_markdown(report: CheckReport) -> str:
         "",
         f"## Failures ({report.failure_count:,})",
     ]
-    if report.failures:
-        lines.append("")
-        # Only the first MAX_STORED_FAILURES problems are stored; say so when
-        # there were more, so the list isn't mistaken for all of them.
-        if report.failure_count > len(report.failures):
-            lines.append(f"Showing the first {len(report.failures)} of {report.failure_count:,}.")
-            lines.append("")
-        lines.extend(f"- {failure}" for failure in report.failures)
+    lines.extend(format_failures_markdown(report.failures, REPORT_JSON_FILE))
     return "\n".join(lines) + "\n"
+
+
+def format_failures_markdown(failures: list[str], json_file: str) -> list[str]:
+    """Lay out a failure list for a Markdown report, one bullet per problem.
+
+    Only the first MARKDOWN_FAILURES_SHOWN are shown, so the page stays
+    readable; the JSON report next to it lists every one. With 150 problems:
+
+        Showing the first 100 of 150. check-report.json lists all of them.
+
+        - seed 0 (seat 0, turn 0): ...
+        - ...
+
+    Returns no lines when there are no failures. The split report uses it
+    too, with its own JSON file's name.
+    """
+
+    if not failures:
+        return []
+    lines = [""]
+    if len(failures) > MARKDOWN_FAILURES_SHOWN:
+        lines += [
+            (
+                f"Showing the first {MARKDOWN_FAILURES_SHOWN} of {len(failures):,}. "
+                f"{json_file} lists all of them."
+            ),
+            "",
+        ]
+    lines.extend(f"- {failure}" for failure in failures[:MARKDOWN_FAILURES_SHOWN])
+    return lines
 
 
 def main(argv: Sequence[str] | None = None) -> int:

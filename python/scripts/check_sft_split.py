@@ -45,6 +45,8 @@ from orrery.llm.tokenizer import TOKEN_LIMIT, TOKENIZER_REPO, TOKENIZER_REVISION
 from scripts.check_sft_dataset import (
     DEFAULT_CONFIG,
     EXAMPLES_FILE,
+    GAMES_FILE,
+    MANIFEST_FILE,
     REPORT_JSON_FILE,
     SPLITS,
     CannotStart,
@@ -177,6 +179,13 @@ CURRENT_COUNTING = {
     "prompt_version": PROMPT_VERSION,
     "token_limit": TOKEN_LIMIT,
 }
+
+# INCOMPLETE_MESSAGE is the one failure in the report mark_split_incomplete
+# writes: the split check was started but has not finished.
+INCOMPLETE_MESSAGE = (
+    "the split check did not finish: a dataset check failed or was stopped before "
+    "the runs were checked together. Fix that run, then run make sft-check again."
+)
 
 # HASH_CHUNK_BYTES is how much of examples.jsonl file_sha256 reads at a time:
 # 1 MiB, so a large file is never held in memory whole.
@@ -468,7 +477,10 @@ def check_reports(runs: list[RunDirectory], split: str, failures: Failures) -> d
     - its example count and SHA-256 equal the manifest's;
     - examples.jsonl as it is now still has the manifest's SHA-256, so the
       file was not replaced after it was checked;
-    - its tokens_total is a whole number.
+    - manifest.json and games.jsonl are still the bytes the dataset check
+      read: its verdict depended on them too (each example's lineup against
+      the manifest's opponent, each turn against its game's finish_turn);
+    - its tokens_total is possible for its example count (see below).
 
     It never recounts quietly. A file that changed by accident must be
     looked at before it is used, so each rejected report records one
@@ -542,9 +554,35 @@ def check_reports(runs: list[RunDirectory], split: str, failures: Failures) -> d
                 f"but the manifest says {manifest['examples_sha256']}"
             )
 
+        # The manifest and the game records must still be the bytes the
+        # dataset check judged. Example: with a manifest's opponent swapped
+        # after the check, the run would be matched to another lineup, and
+        # its tokens credited to it, while the examples it holds were checked
+        # against the old opponent. run.inputs holds the hashes of the bytes
+        # this split check read, so both checks are about the same files.
+        for name, file_name, current in (
+            ("manifest_sha256", MANIFEST_FILE, run.inputs.manifest_sha256),
+            ("games_sha256", GAMES_FILE, run.inputs.games_sha256),
+        ):
+            if not same_value(report.get(name), current):
+                reasons.append(
+                    f"{file_name} SHA-256 is now {current}, but the report says {report.get(name)!r}"
+                )
+
+        # Every training sequence is at least 1 token (its end token) and at
+        # most TOKEN_LIMIT (the check passed, so none was longer). So a run
+        # of N examples has between N and N * TOKEN_LIMIT tokens. Example:
+        # 4 examples give 4 to 98,304 tokens; -1 or 3 cannot be right.
         tokens_total = report.get("tokens_total")
+        examples = manifest["examples"]
+        lowest, highest = examples, examples * TOKEN_LIMIT
         if not is_whole_number(tokens_total):
             reasons.append(f"tokens_total is {tokens_total!r}, not a whole number")
+        elif not lowest <= tokens_total <= highest:
+            reasons.append(
+                f"tokens_total is {tokens_total:,}, but {examples:,} examples "
+                f"must have {lowest:,} to {highest:,} tokens"
+            )
 
         if reasons:
             failures.add(
@@ -696,13 +734,51 @@ def build_split_report(
     )
 
 
+def mark_split_incomplete(split: str, out_dir: Path) -> SplitReport:
+    """Replace the split report with one that says the check has not finished.
+
+    make sft-check calls this (through --mark-incomplete) before it checks
+    any run. Without it, a rerun that stops early, because a dataset check
+    failed or someone pressed Ctrl-C, would leave the previous run's report
+    in place, and it could still say PASSED. With it, the report says
+    PASSED only if the latest run got all the way to the split check, which
+    then replaces this one with the real result.
+
+    For example, a passing train split rerun after one run's examples were
+    damaged: the dataset check fails on that run, make stops, and
+    split-report.md now reads "FAILED" with INCOMPLETE_MESSAGE.
+    """
+
+    report = SplitReport(
+        passed=False,
+        split=split,
+        tokenizer_repo=TOKENIZER_REPO,
+        tokenizer_revision=TOKENIZER_REVISION,
+        prompt_version=PROMPT_VERSION,
+        token_limit=TOKEN_LIMIT,
+        runs=[],
+        split_examples=None,
+        split_tokens=None,
+        shares=None,
+        failure_count=1,
+        failures=[INCOMPLETE_MESSAGE],
+    )
+    write_split_report(out_dir, report)
+    return report
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "run_dirs",
         type=Path,
-        nargs="+",
+        nargs="*",
         help="every dataset run directory of the split, one per game-mix lineup",
+    )
+    parser.add_argument(
+        "--mark-incomplete",
+        action="store_true",
+        help="only replace the split report with one saying the check has not finished; check nothing",
     )
     parser.add_argument(
         "--split",
@@ -723,6 +799,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="the run config that defines the split seed ranges (default: %(default)s)",
     )
     arguments = parser.parse_args(argv)
+
+    if arguments.mark_incomplete:
+        mark_split_incomplete(arguments.split, arguments.out)
+        return 0
+    # Run directories are optional only with --mark-incomplete.
+    if not arguments.run_dirs:
+        parser.error("give every run directory of the split")
 
     try:
         passed = check_split(arguments.run_dirs, arguments.split, arguments.out, arguments.config)

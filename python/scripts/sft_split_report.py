@@ -21,6 +21,10 @@ from pathlib import Path
 
 from orrery.jsonio import write_text_atomic
 
+# The dataset check never imports this module or check_sft_split, so this
+# import keeps the one-way order.
+from scripts.check_sft_dataset import format_failures_markdown
+
 # The files the split check writes into its --out directory.
 SPLIT_REPORT_JSON_FILE = "split-report.json"
 SPLIT_REPORT_MARKDOWN_FILE = "split-report.md"
@@ -107,8 +111,8 @@ class SplitReport:
     # shares is one row per lineup, in game-mix order, or None when a lineup
     # has no accepted run (the failures say why).
     shares: list[LineupShare] | None
-    # failure_count is every problem found; failures lists the first ones
-    # (up to the dataset check's MAX_STORED_FAILURES), in the order found.
+    # failure_count is how many problems were found, and failures lists
+    # every one of them, in the order found.
     failure_count: int
     failures: list[str]
 
@@ -165,15 +169,19 @@ def format_split_report_markdown(report: SplitReport) -> str:
         "",
         "## Runs",
         "",
-        "| Lineup | Directory |",
-        "|---|---|",
     ]
-    lines.extend(f"| {table_cell(run.name)} | {table_cell(run.directory)} |" for run in report.runs)
+    if report.runs:
+        lines += ["| Lineup | Directory |", "|---|---|"]
+        lines.extend(f"| {table_cell(run.name)} | {table_cell(run.directory)} |" for run in report.runs)
+    else:
+        # The "did not finish" report written before the runs are checked
+        # has no runs yet.
+        lines.append("No run was matched to a lineup.")
 
     lines += ["", "## Shares", ""]
     if report.shares is None:
         lines.append(
-            "Not worked out: a lineup has no accepted run, so the split's totals are unknown. "
+            "Not worked out: the split's totals need an accepted run for every lineup. "
             "See the failures below."
         )
     else:
@@ -206,14 +214,9 @@ def format_split_report_markdown(report: SplitReport) -> str:
         ]
 
     lines += ["", f"## Failures ({report.failure_count:,})"]
-    if report.failures:
-        lines.append("")
-        # Only the first failures are stored. Say so when there were more,
-        # so the list isn't mistaken for all of them.
-        if report.failure_count > len(report.failures):
-            lines.append(f"Showing the first {len(report.failures)} of {report.failure_count:,}.")
-            lines.append("")
-        lines.extend(f"- {failure}" for failure in report.failures)
+    # Shown the same way as in check-report.md: the first ones, with a note
+    # pointing to the JSON file when there are more.
+    lines.extend(format_failures_markdown(report.failures, SPLIT_REPORT_JSON_FILE))
     return "\n".join(lines) + "\n"
 
 

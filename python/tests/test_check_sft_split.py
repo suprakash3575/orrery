@@ -42,7 +42,14 @@ from scripts.check_sft_dataset import (
     MANIFEST_FILE,
     REPORT_JSON_FILE,
 )
-from scripts.check_sft_split import GAME_MIX, WEIGHT_TOTAL, Lineup, check_split
+from scripts.check_sft_split import (
+    GAME_MIX,
+    INCOMPLETE_MESSAGE,
+    WEIGHT_TOTAL,
+    Lineup,
+    check_split,
+    main,
+)
 from scripts.sft_split_report import SPLIT_REPORT_JSON_FILE, SPLIT_REPORT_MARKDOWN_FILE
 
 # SEEDS_PER_RUN is how many seeds each run plays; run i starts at seed
@@ -61,8 +68,9 @@ def write_run(run_dir: Path, lineup: Lineup, seed_start: int, examples: int, tok
       this file, so the lines' content doesn't matter.
     - games.jsonl: one completed game record per seat for each seed.
     - manifest.json: the run's lineup, seeds, example count and SHA-256.
-    - check-report.json: a passed dataset check of this exact file,
-      counted with today's tokenizer, so the split check accepts it.
+    - check-report.json: a passed dataset check of these exact files,
+      counted with today's tokenizer, so the split check accepts it (see
+      write_report).
     """
 
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -86,7 +94,20 @@ def write_run(run_dir: Path, lineup: Lineup, seed_start: int, examples: int, tok
         "board_format": BOARD_FORMAT,
     }
     (run_dir / MANIFEST_FILE).write_text(json.dumps(manifest))
+    write_report(run_dir, tokens)
 
+
+def write_report(run_dir: Path, tokens: int) -> None:
+    """Write the check-report.json a passing dataset check of the run's files would.
+
+    It records the fingerprints of examples.jsonl, manifest.json and
+    games.jsonl as they are on disk now. Calling it again after changing
+    one of those files is like running the dataset check again: the report
+    then describes the changed file. Leaving it out is like changing the
+    file after the check, which the split check must notice.
+    """
+
+    manifest = json.loads((run_dir / MANIFEST_FILE).read_text())
     report = {
         "passed": True,
         "split": "train",
@@ -94,11 +115,25 @@ def write_run(run_dir: Path, lineup: Lineup, seed_start: int, examples: int, tok
         "tokenizer_revision": TOKENIZER_REVISION,
         "prompt_version": PROMPT_VERSION,
         "token_limit": TOKEN_LIMIT,
-        "examples": examples,
-        "examples_sha256": sha256,
+        "examples": manifest["examples"],
+        "examples_sha256": sha256_of(run_dir / EXAMPLES_FILE),
+        "manifest_sha256": sha256_of(run_dir / MANIFEST_FILE),
+        "games_sha256": sha256_of(run_dir / GAMES_FILE),
         "tokens_total": tokens,
     }
     (run_dir / REPORT_JSON_FILE).write_text(json.dumps(report))
+
+
+def recheck(run_dir: Path) -> None:
+    """Rewrite a run's report for its files as they are now, keeping its token total.
+
+    Used by cases that break the games on purpose: the dataset check is
+    pictured as having run on the broken file, so only the split check's own
+    checks can catch the problem.
+    """
+
+    tokens = json.loads((run_dir / REPORT_JSON_FILE).read_text())["tokens_total"]
+    write_report(run_dir, tokens)
 
 
 def write_split(root: Path) -> list[Path]:
@@ -180,7 +215,19 @@ def test_correct_split_passes(tmp_path: Path) -> None:
     assert "| Split total | 100.0% | 40 | 100.0% | 2,000 | 100.0% |" in markdown
 
 
-def overlapping_seeds(run_dirs: list[Path]) -> str:
+def sha256_of(path: Path) -> str:
+    """The hex SHA-256 of a file's bytes."""
+
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def out_of_date(run_dir: Path, reason: str) -> str:
+    """The failure check_reports records for a report it rejects for one reason."""
+
+    return f"{run_dir}: report is out of date: run check_sft_dataset.py again ({reason})"
+
+
+def overlapping_seeds(run_dirs: list[Path]) -> list[str]:
     """Move the second run to seeds [1, 3), so it shares seed 1 with the first run's [0, 2).
 
     Its games and report are rewritten to match, so the overlap is the only
@@ -189,38 +236,41 @@ def overlapping_seeds(run_dirs: list[Path]) -> str:
 
     examples, tokens = TOTALS[1]
     write_run(run_dirs[1], GAME_MIX[1], 1, examples, tokens)
-    return f"{run_dirs[0]} [0, 2) and {run_dirs[1]} [1, 3) share seeds [1, 2)"
+    return [f"{run_dirs[0]} [0, 2) and {run_dirs[1]} [1, 3) share seeds [1, 2)"]
 
 
-def seat_missing(run_dirs: list[Path]) -> str:
-    """Remove seed 0, seat 3's game record from the first run."""
+def seat_missing(run_dirs: list[Path]) -> list[str]:
+    """Remove seed 0, seat 3's game record from the first run (and check it again)."""
 
     games = [game for game in read_games(run_dirs[0]) if (game["seed"], game["seat"]) != (0, 3)]
     write_games(run_dirs[0], games)
-    return f"{run_dirs[0]} seed 0: seat 3 has no game record"
+    recheck(run_dirs[0])
+    return [f"{run_dirs[0]} seed 0: seat 3 has no game record"]
 
 
-def seat_recorded_twice(run_dirs: list[Path]) -> str:
-    """Add a second copy of seed 0, seat 1's game record to the first run."""
+def seat_recorded_twice(run_dirs: list[Path]) -> list[str]:
+    """Add a second copy of seed 0, seat 1's game record to the first run (and check it again)."""
 
     games = read_games(run_dirs[0])
     games.append({"seed": 0, "seat": 1, "status": "completed", "finish_turn": 100})
     write_games(run_dirs[0], games)
-    return f"{run_dirs[0]} seed 0: seat 1 has 2 game records"
+    recheck(run_dirs[0])
+    return [f"{run_dirs[0]} seed 0: seat 1 has 2 game records"]
 
 
-def failed_game(run_dirs: list[Path]) -> str:
-    """Mark seed 0, seat 2's game in the first run as failed."""
+def failed_game(run_dirs: list[Path]) -> list[str]:
+    """Mark seed 0, seat 2's game in the first run as failed (and check it again)."""
 
     games = read_games(run_dirs[0])
     for game in games:
         if (game["seed"], game["seat"]) == (0, 2):
             game["status"] = "failed"
     write_games(run_dirs[0], games)
-    return f"{run_dirs[0]} seed 0: seat 2's game is 'failed', not completed"
+    recheck(run_dirs[0])
+    return [f"{run_dirs[0]} seed 0: seat 2's game is 'failed', not completed"]
 
 
-def examples_changed_after_check(run_dirs: list[Path]) -> str:
+def examples_changed_after_check(run_dirs: list[Path]) -> list[str]:
     """Add a line to the first run's examples.jsonl after its check-report.json was written.
 
     The manifest and the report both still describe the old file, so the
@@ -228,43 +278,137 @@ def examples_changed_after_check(run_dirs: list[Path]) -> str:
     """
 
     examples_file = run_dirs[0] / EXAMPLES_FILE
-    old_sha256 = hashlib.sha256(examples_file.read_bytes()).hexdigest()
+    old_sha256 = sha256_of(examples_file)
     with examples_file.open("a") as file:
         file.write(json.dumps({"line": "added later"}) + "\n")
-    new_sha256 = hashlib.sha256(examples_file.read_bytes()).hexdigest()
-    return (
-        f"{run_dirs[0]}: report is out of date: run check_sft_dataset.py again "
-        f"({EXAMPLES_FILE} SHA-256 is now {new_sha256}, but the manifest says {old_sha256})"
-    )
+    reason = f"{EXAMPLES_FILE} SHA-256 is now {sha256_of(examples_file)}, but the manifest says {old_sha256}"
+    return [out_of_date(run_dirs[0], reason)]
+
+
+def games_changed_after_check(run_dirs: list[Path]) -> list[str]:
+    """Shorten one game in the first run's games.jsonl after its check-report.json was written.
+
+    Seed 0, seat 0's game now ends after turn 2 (finish_turn 3), so any of
+    its examples from turn 3 on would lie past the end of the game. The
+    dataset check passed on the old file; the split check must not reuse
+    that verdict for the new one. Every seat is still recorded and
+    completed, so only the games fingerprint can catch it.
+    """
+
+    old_sha256 = sha256_of(run_dirs[0] / GAMES_FILE)
+    games = read_games(run_dirs[0])
+    games[0]["finish_turn"] = 3
+    write_games(run_dirs[0], games)
+    new_sha256 = sha256_of(run_dirs[0] / GAMES_FILE)
+    reason = f"{GAMES_FILE} SHA-256 is now {new_sha256}, but the report says {old_sha256!r}"
+    return [out_of_date(run_dirs[0], reason)]
+
+
+def opponents_swapped_after_check(run_dirs: list[Path]) -> list[str]:
+    """Swap the opponents in two runs' manifests after both were checked.
+
+    The second and third runs (v2|random|random and random|v2|random) trade
+    opponents. Each lineup still has exactly one run, so without the
+    manifest fingerprint each run would pass and its tokens would be
+    credited to the other lineup. Both reports must be rejected instead.
+    """
+
+    expected = []
+    first, second = run_dirs[1], run_dirs[2]
+    manifests = [json.loads((run_dir / MANIFEST_FILE).read_text()) for run_dir in (first, second)]
+    manifests[0]["opponent"], manifests[1]["opponent"] = manifests[1]["opponent"], manifests[0]["opponent"]
+    for run_dir, manifest in zip((first, second), manifests, strict=True):
+        old_sha256 = sha256_of(run_dir / MANIFEST_FILE)
+        (run_dir / MANIFEST_FILE).write_text(json.dumps(manifest))
+        new_sha256 = sha256_of(run_dir / MANIFEST_FILE)
+        reason = f"{MANIFEST_FILE} SHA-256 is now {new_sha256}, but the report says {old_sha256!r}"
+        expected.append(out_of_date(run_dir, reason))
+    return expected
 
 
 # Each case breaks one thing in an otherwise correct split, and returns the
-# one failure the check must report.
+# failures the check must report, in the order it reports them.
 FAILURE_CASES = [
     pytest.param(overlapping_seeds, id="overlapping-seed-ranges"),
     pytest.param(seat_missing, id="seed-missing-one-seat"),
     pytest.param(seat_recorded_twice, id="seat-recorded-twice"),
     pytest.param(failed_game, id="failed-game-record"),
-    pytest.param(examples_changed_after_check, id="out-of-date-report"),
+    pytest.param(examples_changed_after_check, id="examples-changed-after-check"),
+    pytest.param(games_changed_after_check, id="games-changed-after-check"),
+    pytest.param(opponents_swapped_after_check, id="manifest-opponents-swapped-after-check"),
 ]
 
 
 @pytest.mark.parametrize("break_split", FAILURE_CASES)
-def test_problem_fails_and_is_named(tmp_path: Path, break_split: Callable[[list[Path]], str]) -> None:
-    """One broken thing fails the split with exactly one failure naming it."""
+def test_problem_fails_and_is_named(tmp_path: Path, break_split: Callable[[list[Path]], list[str]]) -> None:
+    """One broken thing fails the split with exactly the failures naming it."""
 
     run_dirs = write_split(tmp_path)
     expected = break_split(run_dirs)
 
     passed, saved, markdown = run_split_check(run_dirs, tmp_path / "reports")
 
-    # Exactly this one failure: a check that also reported something else, or
+    # Exactly these failures: a check that also reported something else, or
     # reported the same problem twice, would fail here.
     assert not passed
     assert saved["passed"] is False
-    assert saved["failures"] == [expected]
+    assert saved["failures"] == expected
     # The report is written even though the check failed.
     assert markdown.startswith("# SFT split check: train — FAILED\n")
+
+
+@pytest.mark.parametrize(
+    ("tokens", "accepted"),
+    [
+        pytest.param(4 - 1, False, id="below-one-token-per-example"),
+        pytest.param(4, True, id="one-token-per-example"),
+        pytest.param(4 * TOKEN_LIMIT, True, id="every-example-at-the-limit"),
+        pytest.param(4 * TOKEN_LIMIT + 1, False, id="above-the-limit"),
+    ],
+)
+def test_token_total_bounds(tmp_path: Path, tokens: int, accepted: bool) -> None:
+    """A run's tokens_total must be possible for its example count.
+
+    The first run has 4 examples. Each training sequence is at least 1 token
+    (its end token) and at most TOKEN_LIMIT, so its total must lie between
+    4 and 4 * TOKEN_LIMIT, both included.
+    """
+
+    run_dirs = write_split(tmp_path)
+    write_report(run_dirs[0], tokens)
+
+    passed, saved, _ = run_split_check(run_dirs, tmp_path / "reports")
+
+    if accepted:
+        assert passed
+        assert saved["shares"][0]["tokens"] == tokens
+    else:
+        reason = f"tokens_total is {tokens:,}, but 4 examples must have 4 to {4 * TOKEN_LIMIT:,} tokens"
+        assert not passed
+        assert saved["failures"] == [out_of_date(run_dirs[0], reason)]
+
+
+def test_unfinished_rerun_replaces_a_passing_report(tmp_path: Path) -> None:
+    """A rerun that stops before the split check leaves no PASSED report behind.
+
+    make sft-check marks the report "did not finish" before checking any
+    run. Here a passing check writes its report, then the mark is written
+    into the same folder, as a rerun does before stopping at a failed run.
+    """
+
+    out_dir = tmp_path / "reports"
+    passed, _, _ = run_split_check(write_split(tmp_path), out_dir)
+    assert passed
+
+    assert main(["--split", "train", "--out", str(out_dir), "--mark-incomplete"]) == 0
+
+    saved = json.loads((out_dir / SPLIT_REPORT_JSON_FILE).read_text())
+    markdown = (out_dir / SPLIT_REPORT_MARKDOWN_FILE).read_text()
+    assert saved["passed"] is False
+    assert saved["failures"] == [INCOMPLETE_MESSAGE]
+    assert saved["shares"] is None
+    assert markdown.startswith("# SFT split check: train — FAILED\n")
+    assert INCOMPLETE_MESSAGE in markdown
 
 
 def test_game_mix_opponents_match_go() -> None:
@@ -310,4 +454,4 @@ def test_missing_lineup_has_no_shares(tmp_path: Path) -> None:
     assert saved["shares"] is None
     assert saved["split_examples"] is None
     assert saved["split_tokens"] is None
-    assert "Not worked out: a lineup has no accepted run" in markdown
+    assert "Not worked out: the split's totals need an accepted run for every lineup" in markdown

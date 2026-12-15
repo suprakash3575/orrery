@@ -173,7 +173,9 @@ botcheck:
 # 2. check_sft_split on all of them together. It reads only those reports,
 #    never the tokenizer, so it runs without the llm group.
 # It stops at the first run that fails stage 1, naming it, so stage 2 only
-# ever reads reports from this check. Example:
+# ever reads reports from this check. Before stage 1 it marks the split report
+# "did not finish" (--mark-incomplete), so a rerun that stops early never
+# leaves an earlier PASSED report behind; stage 2 replaces the mark. Example:
 #   make sft-check SPLIT=train RUNS="runs/o2/train/*"
 # checks runs/o2/train/random, runs/o2/train/random-random-v2, ... one by
 # one, then writes runs/o2/reports/train/split-report.json and .md.
@@ -181,6 +183,7 @@ sft-check:
 	@test -n "$(SPLIT)" || { printf '%s\n' 'sft-check needs SPLIT=train or SPLIT=validation' >&2; exit 2; }
 	@test -n "$(RUNS)" || { printf '%s\n' 'sft-check needs RUNS="<run directories>", such as RUNS="runs/o2/train/*"' >&2; exit 2; }
 	@test -n "$(SFT_RUN_DIRS)" || { printf '%s\n' 'sft-check: RUNS="$(RUNS)" matched no run directories' >&2; exit 2; }
+	@cd python && $(UV) run python -m scripts.check_sft_split --split $(SPLIT) --out $(abspath $(SFT_OUT)) --mark-incomplete
 	@for run in $(SFT_RUN_DIRS); do \
 		printf '== dataset check: %s\n' "$$run"; \
 		(cd python && $(UV) run --group llm python -m scripts.check_sft_dataset "$$run" --split $(SPLIT)) \
