@@ -142,6 +142,17 @@ Also run this when CLI-visible behavior changes:
 go run ./cmd/sim
 ```
 
+For every commit that touches Python files, run this first on those files,
+and restage anything it changed:
+
+```bash
+make python-lint RUFF_PATHS="<the commit's .py files, relative to python/>"
+```
+
+It fixes what ruff can and reports the rest. Don't run it without
+`RUFF_PATHS`: the default is the whole Python project, and it would rewrite
+files the commit doesn't touch.
+
 Use `git diff --check` for every change.
 
 Do not claim tests passed unless they were actually run. If sandbox or
