@@ -43,7 +43,14 @@ SFT_OUT ?= runs/o2/reports/$(SPLIT)
 # checks from inside python/.
 SFT_RUN_DIRS = $(sort $(abspath $(wildcard $(RUNS))))
 
-.PHONY: help sim arena arena-help arena-linux env smoke train train-4p random-baseline diagnose control-center exp-preflight exp-smoke exp-smoke-gpu exp-run exp-status exp-analyze botcheck sft-check python-test format-check build vet test race check
+# RUFF_PATHS are the files or folders python-lint checks or fixes, relative to
+# python/.
+# The default is the whole Python project. Most older files aren't ruff-clean
+# yet, so pass the files you changed, e.g.
+# RUFF_PATHS="orrery/llm/models.py tests/test_models.py".
+RUFF_PATHS ?= .
+
+.PHONY: help sim arena arena-help arena-linux env smoke train train-4p random-baseline diagnose control-center exp-preflight exp-smoke exp-smoke-gpu exp-run exp-status exp-analyze botcheck sft-check python-test python-lint format-check build vet test race check
 
 help:
 	@printf '%s\n' \
@@ -78,6 +85,7 @@ help:
 		'' \
 		'Verify the repository:' \
 		'  python-test   Run the Python client and controller tests' \
+		'  python-lint   Fix what ruff can and report the rest (RUFF_PATHS="files", default: all)' \
 		'  format-check  List unformatted Go files and fail if any exist' \
 		'  build         Build every Go package' \
 		'  vet           Run Go static analysis' \
@@ -196,6 +204,15 @@ sft-check:
 
 python-test:
 	cd python && $(UV) run pytest
+
+# python-lint fixes what ruff can, and reports what is left. `ruff check
+# --fix` applies ruff's safe fixes, then `ruff format` rewrites the layout.
+# Anything ruff can't fix is reported, and fails the target.
+python-lint:
+	@cd python && status=0; \
+	$(UV) run ruff check --fix $(RUFF_PATHS) || status=1; \
+	$(UV) run ruff format $(RUFF_PATHS) || status=1; \
+	exit $$status
 
 format-check:
 	@files="$$($(GOFMT) -l .)"; \
