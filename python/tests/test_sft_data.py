@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from orrery.llm.data import (
+    CURRENT_COUNTING,
     Example,
     SplitRefused,
     epoch_batches,
@@ -21,6 +22,7 @@ from orrery.llm.data import (
     window_batches,
 )
 from orrery.llm.sequence import SEPARATOR
+from scripts import sft_batches
 
 # PAD_ID is the padding token's ID in these tests. It is 0, the stub
 # tokenizer's end token, because Qwen3 also pads with its end token's ID:
@@ -40,37 +42,44 @@ def edit_json(path: Path, **changes: object) -> None:
     write_json(path, value)
 
 
-def write_checked_run(run_dir: Path, split: str, move: str) -> str:
-    """Write one example and the check-report.json a passing dataset check leaves.
+def write_checked_run(run_dir: Path, split: str, move: str | None) -> str:
+    """Write one run's examples and the check-report.json a passing dataset check leaves.
 
-    The example is the board "ab" and the given move. Returns the SHA-256 of
+    The run holds one example, the board "ab" and the given move, or none
+    when move is None: the checks allow an empty run. Returns the SHA-256 of
     examples.jsonl, as the check report records it.
     """
 
-    line = json.dumps({"seed": 12, "seat": 2, "turn": 37, "board": "ab", "move": move})
-    data = (line + "\n").encode("utf-8")
+    if move is None:
+        data = b""
+    else:
+        line = json.dumps({"seed": 12, "seat": 2, "turn": 37, "board": "ab", "move": move})
+        data = (line + "\n").encode("utf-8")
     (run_dir / "examples.jsonl").write_bytes(data)
     sha256 = hashlib.sha256(data).hexdigest()
     write_json(run_dir / "check-report.json", {"passed": True, "split": split, "examples_sha256": sha256})
     return sha256
 
 
-def write_passing_split(root: Path) -> Path:
+def write_passing_split(root: Path, move: str | None = "hold") -> Path:
     """Write one run and the reports a passing check leaves, as make sft-check would.
 
-    The run holds one example: the board "ab" and the move "hold". Returns
-    the path of split-report.json; the run is in root/"run".
+    The run holds one example, the board "ab" and the move (by default
+    "hold"), or none when move is None. The split report records the
+    current counting settings, as the split check does. Returns the path of
+    split-report.json; the run is in root/"run".
     """
 
     run_dir = root / "run"
     run_dir.mkdir()
-    sha256 = write_checked_run(run_dir, "train", "hold")
+    sha256 = write_checked_run(run_dir, "train", move)
     report_path = root / "split-report.json"
     write_json(
         report_path,
         {
             "passed": True,
             "split": "train",
+            **CURRENT_COUNTING,
             "runs": [{"name": "v2", "directory": str(run_dir), "examples_sha256": sha256}],
         },
     )
@@ -187,6 +196,12 @@ def mark_split_validation(report_path: Path) -> None:
     edit_json(report_path, split="validation")
 
 
+def change_prompt_version(report_path: Path) -> None:
+    # Only the recorded prompt version differs: the examples are untouched,
+    # but they were checked with a sequence layout this code no longer builds.
+    edit_json(report_path, prompt_version="prompt-v0")
+
+
 def replace_run(report_path: Path) -> None:
     # Swap the run for another checked run, examples and check report together,
     # as if a validation run were copied over it. The run agrees with its own
@@ -202,6 +217,7 @@ def replace_run(report_path: Path) -> None:
         pytest.param(change_examples_file, "SHA-256 differs", id="file-changed"),
         pytest.param(mark_split_validation, "is the validation split, not train", id="wrong-split"),
         pytest.param(replace_run, "is not the one split-report.json recorded", id="run-replaced"),
+        pytest.param(change_prompt_version, "prompt_version is 'prompt-v0'", id="prompt-changed"),
     ],
 )
 def test_refuses_failed_or_changed_split(tmp_path, break_split: Callable[[Path], None], message: str):
@@ -210,3 +226,33 @@ def test_refuses_failed_or_changed_split(tmp_path, break_split: Callable[[Path],
 
     with pytest.raises(SplitRefused, match=message):
         read_checked_split(report_path, expected="train")
+
+
+def test_sft_batches_reports_an_empty_split(tmp_path, monkeypatch, capsys, stub_tokenizer):
+    # A checked split whose only run has no examples. The stub stands in for
+    # the real tokenizer, so the test needs no download.
+    report_path = write_passing_split(tmp_path, move=None)
+    stub_tokenizer.pad_token_id = PAD_ID
+    monkeypatch.setattr(sft_batches, "load_tokenizer", lambda: stub_tokenizer)
+
+    status = sft_batches.main([str(report_path), "--token-budget", "100", "--seed", "1", "--window", "10"])
+
+    # A clear message and a failing status, not a ZeroDivisionError.
+    assert status == 1
+    assert "the split has no examples" in capsys.readouterr().err
+
+
+def test_sft_batches_refuses_window_zero_before_loading(monkeypatch, capsys):
+    # If the tokenizer were loaded, the bad window was only found after the
+    # slow part. The report path doesn't need to exist: parsing stops first.
+    def load_tokenizer():
+        raise AssertionError("the tokenizer was loaded before the window was checked")
+
+    monkeypatch.setattr(sft_batches, "load_tokenizer", load_tokenizer)
+
+    with pytest.raises(SystemExit) as stopped:
+        sft_batches.main(["split-report.json", "--token-budget", "100", "--seed", "1", "--window", "0"])
+
+    # argparse exits with status 2 for a bad argument, after printing why.
+    assert stopped.value.code == 2
+    assert "must be at least 1, not 0" in capsys.readouterr().err

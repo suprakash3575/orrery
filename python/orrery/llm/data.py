@@ -5,7 +5,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .sequence import build_training_sequence
+from .sequence import PROMPT_VERSION, build_training_sequence
+from .tokenizer import TOKEN_LIMIT, TOKENIZER_REPO, TOKENIZER_REVISION
+
+# CURRENT_COUNTING is how this code builds and counts each sequence: the
+# tokenizer, the prompt layout and the length limit. The split check records
+# the values it checked with in split-report.json. If any differs now, the
+# same examples.jsonl would give different tokens and answer positions from
+# the ones that were checked, so the split must be checked again.
+CURRENT_COUNTING = {
+    "tokenizer_repo": TOKENIZER_REPO,
+    "tokenizer_revision": TOKENIZER_REVISION,
+    "prompt_version": PROMPT_VERSION,
+    "token_limit": TOKEN_LIMIT,
+}
 
 
 class SplitRefused(Exception):
@@ -86,6 +99,15 @@ def read_checked_split(report_path: Path, expected: str) -> CheckedSplit:
         raise SplitRefused(f"{report_path}: the split check did not pass")
     if report["split"] != expected:
         raise SplitRefused(f"{report_path} is the {report['split']} split, not {expected}")
+    # The report must have been checked the way this code counts. Example: a
+    # report from prompt-v1, read after the separator changed and the
+    # version became prompt-v2, checked tokens this code no longer builds.
+    for name, current in CURRENT_COUNTING.items():
+        if report.get(name) != current:
+            raise SplitRefused(
+                f"{report_path}: {name} is {report.get(name)!r}, but this code uses "
+                f"{current!r}; run make sft-check again"
+            )
 
     runs = []
     for entry in report["runs"]:
