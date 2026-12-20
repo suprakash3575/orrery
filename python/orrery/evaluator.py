@@ -24,11 +24,11 @@ and summarize evidence about those weights.
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass
 import math
 import statistics
 import time
-from typing import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 
 import numpy as np
 import torch
@@ -40,10 +40,10 @@ from .env_client import (
     END_GAME_FINISHED,
     END_LEARNER_ELIMINATED,
     OBSERVATION_DIMENSIONS,
+    SCHEDULE_ROTATE,
     EnvClient,
     Episode,
     Observation,
-    SCHEDULE_ROTATE,
     SlotAction,
 )
 from .evaluation_context import evaluation_context
@@ -56,7 +56,6 @@ from .model import (
     run_policy_for_collection,
     validate_policy_observation,
 )
-
 
 # This name identifies the exact rules used to turn model scores into actions:
 # launch only when a launch score is above zero, to the highest-scoring legal
@@ -89,6 +88,7 @@ NOMINAL_INTERVAL_ASSUMPTION = (
 # A release validation can run for many minutes. One progress report a minute
 # shows the run is alive without flooding the training log.
 PROGRESS_INTERVAL_SECONDS = 60.0
+
 
 @dataclass(frozen=True)
 class EvaluationOutcome:
@@ -288,8 +288,7 @@ def checked_evaluation_result(
     for name, expected in expected_metadata.items():
         if result.metadata.get(name) != expected:
             raise ValueError(
-                f"{context} metadata {name!r} is "
-                f"{result.metadata.get(name)!r}, want {expected!r}"
+                f"{context} metadata {name!r} is {result.metadata.get(name)!r}, want {expected!r}"
             )
     engine = result.metadata.get("engine")
     if not isinstance(engine, str) or not engine.strip():
@@ -302,17 +301,11 @@ def checked_evaluation_result(
     evaluation = result.metadata.get("evaluation")
     recorded = evaluation.get("policy") if isinstance(evaluation, Mapping) else None
     if recorded != evaluation_policy:
-        raise ValueError(
-            f"{context} evaluator is {recorded!r}, want {evaluation_policy!r}"
-        )
-    return EvaluationResult(
-        outcomes, dict(result.metadata), result.rejected_actions, result.timings
-    )
+        raise ValueError(f"{context} evaluator is {recorded!r}, want {evaluation_policy!r}")
+    return EvaluationResult(outcomes, dict(result.metadata), result.rejected_actions, result.timings)
 
 
-def validation_summary(
-    outcomes: Sequence[EvaluationOutcome], players: int
-) -> dict[str, object]:
+def validation_summary(outcomes: Sequence[EvaluationOutcome], players: int) -> dict[str, object]:
     """Describe what the validation games looked like, beyond who won.
 
     Win counts alone can hide a broken policy: one that has learned never to
@@ -349,9 +342,7 @@ def validation_summary(
     for seat in range(players):
         seat_rewards = [outcome.reward for outcome in outcomes if outcome.seat == seat]
         seat_win_rate.append(
-            sum(reward > 0 for reward in seat_rewards) / len(seat_rewards)
-            if seat_rewards
-            else None
+            sum(reward > 0 for reward in seat_rewards) / len(seat_rewards) if seat_rewards else None
         )
     return {
         "games": len(outcomes),
@@ -378,9 +369,7 @@ def validation_summary(
             "p90": _nearest_rank_percentile(turns, 0.90),
             "max": max(turns),
         },
-        "eliminations": sum(
-            outcome.end_reason == END_LEARNER_ELIMINATED for outcome in outcomes
-        ),
+        "eliminations": sum(outcome.end_reason == END_LEARNER_ELIMINATED for outcome in outcomes),
     }
 
 
@@ -611,9 +600,7 @@ def require_finite_scores(flags: Sequence[bool]) -> None:
 
     failed = [name for name, ok in zip(SCORE_FLAG_NAMES, flags) if not ok]
     if failed:
-        raise ValueError(
-            f"{EVALUATION_POLICY_V2} found non-finite policy output: {', '.join(failed)}"
-        )
+        raise ValueError(f"{EVALUATION_POLICY_V2} found non-finite policy output: {', '.join(failed)}")
 
 
 @dataclass(frozen=True)
@@ -653,9 +640,9 @@ def _decide_packed(
     rows = [active.get(slot, filler) for slot in range(slot_count)]
     observations = [episode.observation for episode in rows]
     batch = ObservationBatch.from_observations(observations, device=device)
-    slot_body_id = torch.from_numpy(
-        np.stack([observation.slot_body_id for observation in observations])
-    ).to(device)
+    slot_body_id = torch.from_numpy(np.stack([observation.slot_body_id for observation in observations])).to(
+        device
+    )
     active_rows = torch.tensor(
         [slot in active for slot in range(slot_count)], dtype=torch.bool, device=device
     )
@@ -665,9 +652,7 @@ def _decide_packed(
     # checks as device flags instead of reading them back to Python.
     with torch.inference_mode(), torch.autocast(device_type=device.type, enabled=False):
         output = run_policy_for_collection(policy, batch)
-        packed, score_flags = decode_evaluation_targets(
-            output, batch, slot_body_id, active_rows
-        )
+        packed, score_flags = decode_evaluation_targets(output, batch, slot_body_id, active_rows)
         flags = torch.cat((policy_validation_flags(batch), score_flags))
         # Stage 4: the turn's only required GPU-to-CPU copy. Packed targets
         # fill the first slot_count * 44 values; the flags follow as 1 or 0.
@@ -682,14 +667,9 @@ def _decide_packed(
         # definitions drifted, and validation must stop rather than continue.
         validate_policy_observation(batch)
         raise RuntimeError("deferred policy validation flags disagreed")
-    require_finite_scores(
-        [value == 1 for value in payload[action_count + policy_flag_count :]]
-    )
+    require_finite_scores([value == 1 for value in payload[action_count + policy_flag_count :]])
 
-    targets = {
-        slot: tuple(payload[slot * BODY_SLOTS : (slot + 1) * BODY_SLOTS])
-        for slot in sorted(active)
-    }
+    targets = {slot: tuple(payload[slot * BODY_SLOTS : (slot + 1) * BODY_SLOTS]) for slot in sorted(active)}
     return _PackedDecisions(targets, output.values)
 
 
@@ -718,9 +698,7 @@ def _same_device(actual: torch.device, requested: torch.device) -> bool:
     only when the request names one.
     """
 
-    return actual.type == requested.type and (
-        requested.index is None or actual.index == requested.index
-    )
+    return actual.type == requested.type and (requested.index is None or actual.index == requested.index)
 
 
 def prepare_evaluation_model(
@@ -737,9 +715,7 @@ def prepare_evaluation_model(
     """
 
     if evaluation_policy != EVALUATION_POLICY_V2:
-        raise ValueError(
-            f"run_rotated_matches supports {EVALUATION_POLICY_V2!r}, got {evaluation_policy!r}"
-        )
+        raise ValueError(f"run_rotated_matches supports {EVALUATION_POLICY_V2!r}, got {evaluation_policy!r}")
     requested = torch.device(device)
     actual = policy_device(policy)
     if not _same_device(actual, requested):
@@ -885,9 +861,7 @@ def run_rotated_matches(
     # whole run and records them; training's settings return afterwards.
     # Opening EnvClient starts one long-lived Go process. Every exchange below
     # crosses its env-v3 binary boundary.
-    with evaluation_context(device) as settings, EnvClient(
-        command, players=players
-    ) as environment:
+    with evaluation_context(device) as settings, EnvClient(command, players=players) as environment:
         # Create no more slots than the total number of games. The rotate
         # schedule in Go decides the exact seed and learner seat for each reset.
         metadata = environment.create(
@@ -901,9 +875,7 @@ def run_rotated_matches(
         # from a different contract being attributed to this validation check.
         for key, expected in (expected_metadata or {}).items():
             if metadata.get(key) != expected:
-                raise ValueError(
-                    f"environment metadata {key!r} is {metadata.get(key)!r}, want {expected!r}"
-                )
+                raise ValueError(f"environment metadata {key!r} is {metadata.get(key)!r}, want {expected!r}")
 
         # Fill every available slot with its first scheduled game. Reset gives
         # Python the initial observation; it does not execute a game turn.
@@ -944,9 +916,7 @@ def run_rotated_matches(
                             observation=episode.observation,
                             value=values[env_id],
                             actions=tuple(
-                                SlotAction(launch=True, target=target)
-                                if target >= 0
-                                else SlotAction()
+                                SlotAction(launch=True, target=target) if target >= 0 else SlotAction()
                                 for target in row
                             ),
                         )
@@ -1090,9 +1060,7 @@ def require_complete_results(
     # This set is the complete expected Cartesian product of seeds and seats.
     # For two seeds on a four-player map, for example, it contains eight
     # distinct identities.
-    expected = {
-        (seed, seat) for seed in range(seeds.start, seeds.end) for seat in range(players)
-    }
+    expected = {(seed, seat) for seed in range(seeds.start, seeds.end) for seat in range(players)}
     actual: set[tuple[int, int]] = set()
     for outcome in outcomes:
         identity = (outcome.seed, outcome.seat)
@@ -1113,15 +1081,12 @@ def require_complete_results(
         # END_ONGOING (0) would mean the game had not ended, so its reward is
         # not a result; any other value is not a known end reason at all.
         if outcome.end_reason not in (END_GAME_FINISHED, END_LEARNER_ELIMINATED):
-            raise ValueError(
-                f"invalid end reason {outcome.end_reason} for seed/seat {identity}"
-            )
+            raise ValueError(f"invalid end reason {outcome.end_reason} for seed/seat {identity}")
         # Go ends an eliminated learner's episode with -1. Any other reward
         # there disagrees with how the game ended.
         if outcome.end_reason == END_LEARNER_ELIMINATED and outcome.reward != -1.0:
             raise ValueError(
-                f"eliminated learner has reward {outcome.reward}, want -1, "
-                f"for seed/seat {identity}"
+                f"eliminated learner has reward {outcome.reward}, want -1, for seed/seat {identity}"
             )
         actual.add(identity)
     # Set subtraction finds every expected game that did not produce a result.
@@ -1289,11 +1254,7 @@ def release_readiness_gate(
     # These arguments are parameters because the later held-out evaluation uses
     # the same calculation with 2,000 games. The defaults above are the fixed
     # 1,000-game release-readiness contract.
-    if (
-        isinstance(expected_games, bool)
-        or not isinstance(expected_games, int)
-        or expected_games < 1
-    ):
+    if isinstance(expected_games, bool) or not isinstance(expected_games, int) or expected_games < 1:
         raise ValueError("expected_games must be a positive integer")
     if (
         isinstance(required_wins, bool)
@@ -1368,8 +1329,7 @@ def release_readiness_gate(
     # 90/100 wins has a lower bound near 82.38% and would fail this requirement.
     if interval.lower_bound < minimum_lower_bound:
         failed_checks.append(
-            f"{confidence_level:.0%} confidence lower bound at least "
-            f"{minimum_lower_bound:.0%}"
+            f"{confidence_level:.0%} confidence lower bound at least {minimum_lower_bound:.0%}"
         )
 
     # Return both the overall decision and the evidence used to make it. Later
@@ -1455,11 +1415,7 @@ def _regularized_incomplete_beta(value: float, alpha: float, beta: float) -> flo
     split = (alpha + 1.0) / (alpha + beta + 2.0)
     if value < split:
         return factor * _beta_continued_fraction(alpha, beta, value) / alpha
-    return 1.0 - (
-        factor
-        * _beta_continued_fraction(beta, alpha, 1.0 - value)
-        / beta
-    )
+    return 1.0 - (factor * _beta_continued_fraction(beta, alpha, 1.0 - value) / beta)
 
 
 def _beta_continued_fraction(alpha: float, beta: float, value: float) -> float:
@@ -1521,12 +1477,7 @@ def _beta_continued_fraction(alpha: float, beta: float, value: float) -> float:
         # current level with the beta shape and the candidate probability. The
         # sign can change after iteration passes beta; that is expected in this
         # algebraic representation of the beta integral.
-        coefficient = (
-            iteration
-            * (beta - iteration)
-            * value
-            / ((alpha_minus_one + twice) * (alpha + twice))
-        )
+        coefficient = iteration * (beta - iteration) * value / ((alpha_minus_one + twice) * (alpha + twice))
 
         # Update the denominator recurrence with this coefficient and the
         # reciprocal denominator retained from the preceding half-level.
@@ -1551,10 +1502,7 @@ def _beta_continued_fraction(alpha: float, beta: float, value: float) -> float:
         # leading minus sign is part of the incomplete-beta continued fraction,
         # rather than an indication that a probability has become negative.
         coefficient = -(
-            (alpha + iteration)
-            * (total + iteration)
-            * value
-            / ((alpha + twice) * (alpha_plus_one + twice))
+            (alpha + iteration) * (total + iteration) * value / ((alpha + twice) * (alpha_plus_one + twice))
         )
 
         # Repeat the denominator update for the second half-level.

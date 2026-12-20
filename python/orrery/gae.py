@@ -65,11 +65,7 @@ def gae(
         # gamma slightly discounts the next-state estimate. A positive delta
         # means the turn looks better than expected; a negative delta means it
         # looks worse.
-        delta = (
-            rewards[turn]
-            + gamma * next_values[turn] * can_bootstrap
-            - values[turn]
-        )
+        delta = rewards[turn] + gamma * next_values[turn] * can_bootstrap - values[turn]
 
         # A terminal or truncation may be followed in the buffer by the first
         # turn of a newly reset game. That new game's advantage must not leak
@@ -81,9 +77,7 @@ def gae(
         # Begin with this turn's delta, then bring back some information from
         # later turns in the same game. lambda controls how much of that later
         # information survives as we move farther backward.
-        following_advantage = (
-            delta + gamma * lam * same_fragment * following_advantage
-        )
+        following_advantage = delta + gamma * lam * same_fragment * following_advantage
         # Store this turn's answer. On the next loop iteration, the same value
         # becomes the "following advantage" for the preceding turn.
         advantages[turn] = following_advantage
@@ -119,9 +113,7 @@ def _validate_inputs(
 
     for name, tensor in tensors.items():
         if tuple(tensor.shape) != expected_shape:
-            raise ValueError(
-                f"{name} has shape {tuple(tensor.shape)}, want {expected_shape}"
-            )
+            raise ValueError(f"{name} has shape {tuple(tensor.shape)}, want {expected_shape}")
 
     for name, tensor in (
         ("rewards", rewards),
@@ -131,9 +123,7 @@ def _validate_inputs(
         if not tensor.is_floating_point():
             raise TypeError(f"{name} must use a floating-point dtype, got {tensor.dtype}")
         if tensor.dtype != rewards.dtype:
-            raise TypeError(
-                f"{name} must use {rewards.dtype} to match rewards, got {tensor.dtype}"
-            )
+            raise TypeError(f"{name} must use {rewards.dtype} to match rewards, got {tensor.dtype}")
 
     for name, tensor in (("terminated", terminated), ("truncated", truncated)):
         if tensor.dtype != torch.bool:

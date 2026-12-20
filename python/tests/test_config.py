@@ -17,7 +17,6 @@ from orrery.config import (
 )
 from orrery.jsonio import json_value
 
-
 CONFIGS = Path(__file__).resolve().parents[2] / "configs"
 CONFIG = CONFIGS / "rl-v2-2p.toml"
 FOUR_PLAYER_CONFIG = CONFIGS / "rl-v2-4p.toml"
@@ -50,9 +49,7 @@ def test_two_player_config_captures_the_training_contract() -> None:
     assert config.held_out_required_wins == 1_800
     assert config.training_seeds == SeedRange(0, 1_000_000)
     assert config.validation_seeds == SeedRange(1_000_000, 1_010_000)
-    assert config.evaluation_pool_names == (
-        "eval-1", "eval-2", "eval-3", "eval-4", "eval-5"
-    )
+    assert config.evaluation_pool_names == ("eval-1", "eval-2", "eval-3", "eval-4", "eval-5")
     assert config.training_schedule == "train-v2"
     assert config.protocol_version == "env-v3"
     assert config.observation_schema == "obs-v2"
@@ -128,9 +125,7 @@ def test_recorded_config_round_trips_through_the_mapping_loader(path: Path) -> N
         ),
     ),
 )
-def test_run_config_rejects_malformed_contract_identity(
-    changes: dict[str, object], message: str
-) -> None:
+def test_run_config_rejects_malformed_contract_identity(changes: dict[str, object], message: str) -> None:
     config = load_run_config(CONFIG)
 
     with pytest.raises(ValueError, match=message):
@@ -161,9 +156,7 @@ def test_run_config_rejects_malformed_contract_identity(
         ("evaluation_policy", "eval-policy-v1", "must be 'eval-policy-v2'"),
     ),
 )
-def test_run_config_rejects_inconsistent_values(
-    field: str, value: object, message: str
-) -> None:
+def test_run_config_rejects_inconsistent_values(field: str, value: object, message: str) -> None:
     config = load_run_config(CONFIG)
 
     with pytest.raises(ValueError, match=message):
@@ -177,9 +170,7 @@ def test_run_config_rejects_inconsistent_values(
         ("release_required_wins", "release game count"),
     ),
 )
-def test_four_player_required_wins_are_capped_at_seeds_times_players(
-    field: str, message: str
-) -> None:
+def test_four_player_required_wins_are_capped_at_seeds_times_players(field: str, message: str) -> None:
     """On four players the cap is seeds × 4: 400 and 2,000 games."""
 
     config = load_run_config(FOUR_PLAYER_CONFIG)
@@ -210,8 +201,7 @@ _H, _R = HEURISTIC_V2_OPPONENT, RANDOM_V1_OPPONENT
 # weakened v2, RESTRICTED the bot limited to the learner's moves.
 _WEAK = "heuristic-v2:candidates=4,enemy_bonus=1,epsilon=0.75,margin=0.1"
 _RESTRICTED = (
-    "heuristic-v2:candidates=4,enemy_bonus=1,learner_aim=1,margin=0.1,"
-    "no_aim_check=1,whole_garrison=1"
+    "heuristic-v2:candidates=4,enemy_bonus=1,learner_aim=1,margin=0.1,no_aim_check=1,whole_garrison=1"
 )
 
 
@@ -228,8 +218,14 @@ _RESTRICTED = (
         (FOUR_PLAYER_CONFIG, f"{_RESTRICTED}|{_R}|{_R}"),
     ],
     ids=[
-        "4p H|R|R", "4p H|H|R", "4p single H", "4p single R", "2p single H", "2p single R",
-        "4p weakened v2", "4p restricted v2 in a mixed lineup",
+        "4p H|R|R",
+        "4p H|H|R",
+        "4p single H",
+        "4p single R",
+        "2p single H",
+        "2p single R",
+        "4p weakened v2",
+        "4p restricted v2 in a mixed lineup",
     ],
 )
 def test_training_opponent_accepts_any_spec_and_lineups(path: Path, opponent: str) -> None:
@@ -263,14 +259,17 @@ def test_training_opponent_accepts_any_spec_and_lineups(path: Path, opponent: st
         (FOUR_PLAYER_CONFIG, "   ", "must not be empty"),
     ],
     ids=[
-        "two entries on 4p", "four entries on 4p", "lineup on 2p",
-        "same spec in every seat", "doubled separator", "trailing separator",
-        "empty", "blank",
+        "two entries on 4p",
+        "four entries on 4p",
+        "lineup on 2p",
+        "same spec in every seat",
+        "doubled separator",
+        "trailing separator",
+        "empty",
+        "blank",
     ],
 )
-def test_training_opponent_rejects_badly_shaped_opponents(
-    path: Path, opponent: str, message: str
-) -> None:
+def test_training_opponent_rejects_badly_shaped_opponents(path: Path, opponent: str, message: str) -> None:
     """Python refuses a badly shaped opponent before Go starts: empty, or a
     lineup with the wrong count or an empty entry.
 
@@ -305,9 +304,7 @@ def test_run_config_rejects_shifted_disjoint_seed_ranges() -> None:
         ("", "missing keys: contract"),
     ),
 )
-def test_loader_rejects_unknown_and_missing_keys(
-    tmp_path: Path, extra_line: str, message: str
-) -> None:
+def test_loader_rejects_unknown_and_missing_keys(tmp_path: Path, extra_line: str, message: str) -> None:
     text = CONFIG.read_text()
     if not extra_line:
         text = text.replace('contract = "rl-v2"\n', "")

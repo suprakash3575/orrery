@@ -30,12 +30,12 @@ empty output folder.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Mapping, Sequence
 import csv
-from dataclasses import dataclass
 import json
-from pathlib import Path
 import sys
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -79,24 +79,32 @@ class Measure:
 
 MEASURES = (
     Measure(
-        "win_rate", "Win rate",
+        "win_rate",
+        "Win rate",
         lambda row: 1.0 if row["result"] == "win" else 0.0,
-        higher_is_better=True, percent=True,
+        higher_is_better=True,
+        percent=True,
     ),
     Measure(
-        "most_planets", "Most planets held at once",
+        "most_planets",
+        "Most planets held at once",
         lambda row: float(row["most_planets"]),
-        higher_is_better=True, percent=False,
+        higher_is_better=True,
+        percent=False,
     ),
     Measure(
-        "reached_two_planets", "Games that held two planets at once",
+        "reached_two_planets",
+        "Games that held two planets at once",
         lambda row: 0.0 if row["first_two_planets_turn"] is None else 1.0,
-        higher_is_better=True, percent=True,
+        higher_is_better=True,
+        percent=True,
     ),
     Measure(
-        "share_without_productive_body", "Share of action turns with no planet or comet",
+        "share_without_productive_body",
+        "Share of action turns with no planet or comet",
         lambda row: row["share_without_productive_body"],
-        higher_is_better=False, percent=True,
+        higher_is_better=False,
+        percent=True,
     ),
 )
 
@@ -216,9 +224,7 @@ def paired_map_averages(
     }
 
 
-def bootstrap_range(
-    differences: np.ndarray, resamples: int, rng: np.random.Generator
-) -> tuple[float, float]:
+def bootstrap_range(differences: np.ndarray, resamples: int, rng: np.random.Generator) -> tuple[float, float]:
     """The middle 95% of mean differences over resampled sets of maps.
 
     Each resample draws as many maps as there are, with replacement, so some
@@ -339,9 +345,7 @@ def write_outputs(
         "resamples": resamples,
         "bootstrap_seed": bootstrap_seed,
         "min_maps": min_maps,
-        "measures": [
-            {key: value for key, value in result.items() if key != "per_map"} for result in results
-        ],
+        "measures": [{key: value for key, value in result.items() if key != "per_map"} for result in results],
     }
     (out / "comparison.json").write_text(json.dumps(summary, indent=2) + "\n")
 
@@ -442,8 +446,15 @@ def compare(
         for measure in MEASURES
     ]
     write_outputs(
-        out, baseline_dir, candidate_dir, baseline, candidate, results,
-        resamples, bootstrap_seed, min_maps,
+        out,
+        baseline_dir,
+        candidate_dir,
+        baseline,
+        candidate,
+        results,
+        resamples,
+        bootstrap_seed,
+        min_maps,
     )
     return results
 
@@ -452,23 +463,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Read options, compare the two reports, and print where the comparison went."""
 
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--baseline", type=Path, required=True, help="diagnose output folder to compare against")
+    parser.add_argument(
+        "--baseline", type=Path, required=True, help="diagnose output folder to compare against"
+    )
     parser.add_argument("--candidate", type=Path, required=True, help="diagnose output folder being judged")
     parser.add_argument(
-        "--out", type=Path, required=True,
+        "--out",
+        type=Path,
+        required=True,
         help="new or empty output folder; earlier comparisons are never overwritten",
     )
     parser.add_argument(
-        "--resamples", type=int, default=DEFAULT_RESAMPLES,
-        help=f"map resamples for the 95%% range, at least {MIN_RESAMPLES:,} "
-        f"(default: {DEFAULT_RESAMPLES:,})",
+        "--resamples",
+        type=int,
+        default=DEFAULT_RESAMPLES,
+        help=f"map resamples for the 95%% range, at least {MIN_RESAMPLES:,} (default: {DEFAULT_RESAMPLES:,})",
     )
     parser.add_argument(
-        "--bootstrap-seed", type=int, default=DEFAULT_BOOTSTRAP_SEED,
+        "--bootstrap-seed",
+        type=int,
+        default=DEFAULT_BOOTSTRAP_SEED,
         help=f"seed for the resampling, so ranges are reproducible (default: {DEFAULT_BOOTSTRAP_SEED})",
     )
     parser.add_argument(
-        "--min-maps", type=int, default=DEFAULT_MIN_MAPS,
+        "--min-maps",
+        type=int,
+        default=DEFAULT_MIN_MAPS,
         help=f"fewest maps for a better/worse verdict (default: {DEFAULT_MIN_MAPS})",
     )
     arguments = parser.parse_args(argv)

@@ -7,17 +7,18 @@ protected evaluation pool; the training release gate remains authoritative.
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict, dataclass
 import json
+from collections.abc import Callable, Sequence
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any
 
 import torch
 
 from orrery.checkpoint import load_checkpoint, recorded_checkpoint_fingerprint
 from orrery.config import SeedRange
-from orrery.evaluate import DEFAULT_ENV_COMMAND
 from orrery.env_client import END_LEARNER_ELIMINATED
+from orrery.evaluate import DEFAULT_ENV_COMMAND
 from orrery.evaluation_context import configure_cuda_workspace, resolve_evaluation_device
 from orrery.evaluator import (
     checked_evaluation_result,
@@ -81,7 +82,10 @@ def load_run_checkpoint(
     config = state.config
     if read_json_object(run / "run-config.json", "run configuration") != json_value(config.to_dict()):
         raise ValueError("run configuration disagrees with checkpoint")
-    if entry.get("completed_updates") != state.completed_updates or entry.get("environment_steps") != state.environment_steps:
+    if (
+        entry.get("completed_updates") != state.completed_updates
+        or entry.get("environment_steps") != state.environment_steps
+    ):
         raise ValueError("run manifest disagrees with checkpoint training boundary")
     policy.load_state_dict(state.model_state, strict=True)
     return LoadedCheckpoint(run, fingerprint, state, policy)
@@ -96,9 +100,7 @@ def validation_seed_prefix(config: Any, seeds: int | None) -> SeedRange:
         or not isinstance(seed_count, int)
         or not 1 <= seed_count <= config.release_validation_seeds
     ):
-        raise ValueError(
-            f"seeds must be between 1 and {config.release_validation_seeds}, got {seed_count!r}"
-        )
+        raise ValueError(f"seeds must be between 1 and {config.release_validation_seeds}, got {seed_count!r}")
     seed_range = SeedRange(config.validation_seeds.start, config.validation_seeds.start + seed_count)
     if seed_range.end > config.validation_seeds.end:
         raise ValueError("release validation sample exceeds reusable validation seeds")
@@ -182,9 +184,7 @@ def validate_checkpoint(
             "losses": sum(item.reward < 0 for item in result.outcomes if item.seat == seat),
             "draws": sum(item.reward == 0 for item in result.outcomes if item.seat == seat),
             "eliminated": sum(
-                item.end_reason == END_LEARNER_ELIMINATED
-                for item in result.outcomes
-                if item.seat == seat
+                item.end_reason == END_LEARNER_ELIMINATED for item in result.outcomes if item.seat == seat
             ),
         }
         for seat in range(config.players)
@@ -221,17 +221,22 @@ def validate_checkpoint(
     output.mkdir(parents=True, exist_ok=False)
     (output / "report.json").write_text(json.dumps(json_value(report), indent=2) + "\n")
     lines = [
-        "# Checkpoint validation report", "",
-        f"- Checkpoint: `{checkpoint}`", f"- SHA-256: `{fingerprint}`",
+        "# Checkpoint validation report",
+        "",
+        f"- Checkpoint: `{checkpoint}`",
+        f"- SHA-256: `{fingerprint}`",
         f"- Training steps: {state.environment_steps:,}; updates: {state.completed_updates}",
         f"- Reusable seeds: [{seed_range.start:,}, {seed_range.end:,}), every seat",
         # The device and evaluator that decided the moves. Reports from
         # different devices are separate evidence, not exact replays.
         f"- Evaluator: `{evaluation['policy']}` on {evaluation['device']}"
         + (f" ({evaluation['device_name']})" if "device_name" in evaluation else ""),
-        f"- Opponent: `{config.release_opponent}`", "",
-        f"**Results:** {decision.wins} wins, {decision.losses} losses, {decision.draws} draws in {len(result.outcomes)} games ({report['win_rate']:.1%} win rate).", "",
-        "| Seat | Wins | Losses | Draws | Eliminated |", "| ---: | ---: | ---: | ---: | ---: |",
+        f"- Opponent: `{config.release_opponent}`",
+        "",
+        f"**Results:** {decision.wins} wins, {decision.losses} losses, {decision.draws} draws in {len(result.outcomes)} games ({report['win_rate']:.1%} win rate).",
+        "",
+        "| Seat | Wins | Losses | Draws | Eliminated |",
+        "| ---: | ---: | ---: | ---: | ---: |",
     ]
     for seat, counts in by_seat.items():
         lines.append(
@@ -240,8 +245,11 @@ def validate_checkpoint(
     launches = summary["launches_per_game"]
     turns = summary["episode_turns"]
     lines += [
-        "", "**How the games looked:**", "",
-        "| Measure | Value |", "| --- | ---: |",
+        "",
+        "**How the games looked:**",
+        "",
+        "| Measure | Value |",
+        "| --- | ---: |",
         f"| Launches per game (mean / median / max) | {launches['mean']:.1f} / {launches['median']:g} / {launches['max']} |",
         f"| Games with no launches | {summary['zero_launch_games']} |",
         # An eliminated learner's episode ends early, so this is the learner's
@@ -258,15 +266,19 @@ def validate_checkpoint(
         + " |",
     ]
     lines += [
-        "", f"- Rejected actions: {result.rejected_actions}",
+        "",
+        f"- Rejected actions: {result.rejected_actions}",
         # Nominal: games on the same board from different seats are not
         # independent, so this is not a coverage guarantee across maps.
         f"- Nominal 95% confidence interval: {decision.interval.lower_bound:.1%}–{decision.interval.upper_bound:.1%}",
-        f"- Release thresholds met in this sample: {'yes' if decision.passed else 'no'}", "",
+        f"- Release thresholds met in this sample: {'yes' if decision.passed else 'no'}",
+        "",
         "This is a reusable validation measurement. It does not freeze this checkpoint",
         "or authorize a protected held-out evaluation. The training release gate",
-        "and archived checkpoint remain authoritative for that lifecycle.", "",
-        "Individual seed and seat outcomes are in `report.json`.", "",
+        "and archived checkpoint remain authoritative for that lifecycle.",
+        "",
+        "Individual seed and seat outcomes are in `report.json`.",
+        "",
     ]
     (output / "report.md").write_text("\n".join(lines))
     return report
@@ -292,7 +304,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     report = validate_checkpoint(
         arguments.checkpoint, arguments.out, device=arguments.device, seeds=arguments.seeds
     )
-    print(f"validation: {report['wins']}W {report['losses']}L {report['draws']}D; report: {arguments.out / 'report.md'}")
+    print(
+        f"validation: {report['wins']}W {report['losses']}L {report['draws']}D; report: {arguments.out / 'report.md'}"
+    )
     return 0
 
 

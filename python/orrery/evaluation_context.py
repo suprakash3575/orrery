@@ -20,12 +20,11 @@ exact replay needs the same device, software versions and settings.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 import os
-from typing import Iterator, MutableMapping
+from collections.abc import Iterator, MutableMapping
+from contextlib import contextmanager
 
 import torch
-
 
 # The cuBLAS workspace settings NVIDIA documents as deterministic. ":4096:8"
 # is the default chosen here; ":16:8" uses less memory and is accepted when a
@@ -57,8 +56,7 @@ def configure_cuda_workspace(
     if value not in DETERMINISTIC_CUBLAS_WORKSPACES:
         accepted = " or ".join(DETERMINISTIC_CUBLAS_WORKSPACES)
         raise ValueError(
-            f"{CUBLAS_WORKSPACE_VARIABLE}={value!r} is not deterministic; "
-            f"unset it or use {accepted}"
+            f"{CUBLAS_WORKSPACE_VARIABLE}={value!r} is not deterministic; unset it or use {accepted}"
         )
     return value
 
@@ -101,9 +99,7 @@ def resolve_evaluation_device(requested: str | None, configured: str) -> torch.d
     if name not in EVALUATION_DEVICES:
         raise ValueError(f"evaluation device must be cpu or cuda, got {name!r}")
     if name == "cuda" and not torch.cuda.is_available():
-        raise ValueError(
-            "CUDA is not available on this machine; pass --device cpu to evaluate on the CPU"
-        )
+        raise ValueError("CUDA is not available on this machine; pass --device cpu to evaluate on the CPU")
     return torch.device(name)
 
 
@@ -168,8 +164,6 @@ def evaluation_context(device: torch.device) -> Iterator[dict[str, object]]:
         yield execution_settings(device)
     finally:
         torch.set_float32_matmul_precision(previous_precision)
-        torch.use_deterministic_algorithms(
-            previous_deterministic, warn_only=previous_warn_only
-        )
+        torch.use_deterministic_algorithms(previous_deterministic, warn_only=previous_warn_only)
         if mha is not None:
             mha.set_fastpath_enabled(previous_fastpath)

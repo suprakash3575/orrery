@@ -2,21 +2,21 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 import math
+from dataclasses import replace
 
 import pytest
 import torch
+from conftest import OPPONENT
 from torch import nn
 
 import orrery.ppo as ppo_module
-from conftest import OPPONENT
 from orrery.env_client import (
     BODY_FEATURES,
     BODY_SLOTS,
-    EnvClient,
     PLAYER_FEATURES,
     PLAYER_SLOTS,
+    EnvClient,
 )
 from orrery.model import (
     ObservationBatch,
@@ -55,10 +55,7 @@ class _TwoChoicePolicy(nn.Module):
         return PolicyOutput(
             launch_logits=launch_logits,
             target_logits=target_logits,
-            values=(
-                observation.bodies[:, 0, 0] * 0.0
-                + self.critic_value
-            ),
+            values=(observation.bodies[:, 0, 0] * 0.0 + self.critic_value),
         )
 
 
@@ -70,10 +67,7 @@ def test_ppo_update_changes_parameters_and_clips_gradients() -> None:
     launches = torch.tensor([False, False, False, False, True, True, True, True])
     rollout = _rollout(policy, advantages=advantages, launches=launches)
     optimizer = torch.optim.AdamW(policy.parameters(), lr=0.05)
-    initial_parameters = {
-        name: parameter.detach().clone()
-        for name, parameter in policy.named_parameters()
-    }
+    initial_parameters = {name: parameter.detach().clone() for name, parameter in policy.named_parameters()}
     fixed_advantages = rollout.advantages.clone()
     fixed_returns = rollout.return_targets.clone()
     fixed_log_probabilities = rollout.old_log_probabilities.clone()
@@ -94,9 +88,7 @@ def test_ppo_update_changes_parameters_and_clips_gradients() -> None:
     assert metrics.optimization_steps == 4
     assert metrics.initial_log_probability_max_error == 0.0
     assert metrics.advantage_mean == 0.0
-    assert metrics.advantage_std == pytest.approx(
-        float(advantages.std(unbiased=False))
-    )
+    assert metrics.advantage_std == pytest.approx(float(advantages.std(unbiased=False)))
     assert 0.0 <= metrics.clip_fraction <= 1.0
     assert metrics.approximate_kl >= 0.0
     assert math.isfinite(metrics.total_loss)
@@ -182,9 +174,7 @@ def test_ppo_update_normalizes_advantages_once_across_full_rollout(
         shuffle_generator=torch.Generator().manual_seed(1404),
     )
 
-    expected = (advantages - advantages.mean()) / (
-        advantages.std(unbiased=False) + 1e-8
-    )
+    expected = (advantages - advantages.mean()) / (advantages.std(unbiased=False) + 1e-8)
     received = torch.cat(received_advantages)
     torch.testing.assert_close(
         torch.sort(received).values,
@@ -209,10 +199,7 @@ def test_ppo_update_rejects_probability_mismatch_before_mutation() -> None:
         old_log_probabilities=rollout.old_log_probabilities + 0.01,
     )
     optimizer = torch.optim.AdamW(policy.parameters(), lr=0.01)
-    before = {
-        name: parameter.detach().clone()
-        for name, parameter in policy.named_parameters()
-    }
+    before = {name: parameter.detach().clone() for name, parameter in policy.named_parameters()}
 
     with pytest.raises(
         ValueError,
@@ -338,9 +325,7 @@ def test_ppo_update_accepts_explicit_log_probability_tolerances() -> None:
     permitted_difference = 5e-5
     adjusted = replace(
         rollout,
-        old_log_probabilities=(
-            rollout.old_log_probabilities + permitted_difference
-        ),
+        old_log_probabilities=(rollout.old_log_probabilities + permitted_difference),
     )
     optimizer = torch.optim.SGD(policy.parameters(), lr=0.0)
 
@@ -376,9 +361,7 @@ def test_default_log_probability_tolerance_scales_with_large_magnitude() -> None
     )
     adjusted = replace(
         rollout,
-        old_log_probabilities=(
-            rollout.old_log_probabilities + rounding_sized_difference
-        ),
+        old_log_probabilities=(rollout.old_log_probabilities + rounding_sized_difference),
     )
     optimizer = torch.optim.SGD(policy.parameters(), lr=0.0)
 
@@ -552,9 +535,7 @@ def test_real_policy_update_accepts_deep_live_go_rollout(
                 rollout.observations.launchable_mask,
                 rollout.observations.target_mask,
             )
-        flat_probability_ratios = torch.exp(
-            flat_log_probabilities - rollout.old_log_probabilities
-        )
+        flat_probability_ratios = torch.exp(flat_log_probabilities - rollout.old_log_probabilities)
         # The training-shaped recomputation is not bit-identical, but its
         # initial ratios remain effectively one and several orders of
         # magnitude inside PPO's default 0.2 clipping range.
@@ -584,10 +565,7 @@ def test_real_policy_update_accepts_deep_live_go_rollout(
     # Replaying collection's own B=4 batches must reproduce the stored
     # log-probabilities to within the strict same-calculation floor.
     same_calculation_atol = 8.0 * torch.finfo(torch.float32).eps
-    assert (
-        metrics.initial_log_probability_max_error
-        <= same_calculation_atol
-    )
+    assert metrics.initial_log_probability_max_error <= same_calculation_atol
     assert math.isfinite(metrics.total_loss)
 
     # Every sampled launch came from a launchable source, and every launched

@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any
 
 import torch
 from torch import nn
@@ -42,7 +43,6 @@ from .evaluator import (
 )
 from .jsonio import json_value, read_json_object, write_json_exclusive
 from .model import OrbitPolicy, policy_device
-
 
 HELD_OUT_RESULT_FORMAT = "held-out-evaluation-result-v1"
 DEFAULT_ENV_COMMAND = ("go", "run", "./cmd/env")
@@ -357,7 +357,8 @@ def load_archived_candidate(
     if config_record != json_value(state.config.to_dict()):
         raise ValueError("archived run configuration disagrees with its checkpoint")
     release_record = read_json_object(
-        directory / _archive_filename(
+        directory
+        / _archive_filename(
             archive["release_validation"],
             "release validation",
         ),

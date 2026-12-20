@@ -29,9 +29,7 @@ _SAMPLE: dict[str, Any] = {
 }
 
 
-def _report(
-    folder: Path, *, seed: int, updates: int, sha: str, training_opponent: str = _OPPONENT
-) -> None:
+def _report(folder: Path, *, seed: int, updates: int, sha: str, training_opponent: str = _OPPONENT) -> None:
     """Write the fields summarize_experiment reads from a diagnose report."""
 
     folder.mkdir()

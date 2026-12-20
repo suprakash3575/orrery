@@ -233,9 +233,7 @@ def _short(opponent: str) -> str:
     _markdown_table escapes the separator when it renders a table.
     """
 
-    return LINEUP_SEPARATOR.join(
-        entry.split(":", 1)[0] for entry in opponent.split(LINEUP_SEPARATOR)
-    )
+    return LINEUP_SEPARATOR.join(entry.split(":", 1)[0] for entry in opponent.split(LINEUP_SEPARATOR))
 
 
 def _percent(value: float) -> str:
@@ -415,10 +413,7 @@ def _markdown_cell(value: str) -> str:
 def ignored_rows(joined: JoinedComparisons) -> list[dict[str, str]]:
     """Comparisons left out of the tables, each with the reason."""
 
-    return [
-        {"comparison": comparison.path.name, "reason": reason}
-        for comparison, reason in joined.ignored
-    ]
+    return [{"comparison": comparison.path.name, "reason": reason} for comparison, reason in joined.ignored]
 
 
 def write_summary(
@@ -466,7 +461,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         required=True,
         help="folder holding diagnose report folders and comparison folders",
     )
-    parser.add_argument("--out", type=Path, required=True, help="folder for summary.md and learning_curve.csv")
+    parser.add_argument(
+        "--out", type=Path, required=True, help="folder for summary.md and learning_curve.csv"
+    )
     arguments = parser.parse_args(argv)
 
     reports, comparisons = discover(arguments.results)

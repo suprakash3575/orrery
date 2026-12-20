@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import errno
 import hashlib
 import os
-from pathlib import Path
 import tempfile
-from typing import Any, Mapping
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
 from .checkpoint import load_checkpoint, recorded_checkpoint_fingerprint
 from .config import RunConfig
-from .model import OrbitPolicy
 from .jsonio import (
     fsync_directory,
     json_value,
@@ -20,7 +20,7 @@ from .jsonio import (
     write_json_exclusive,
     write_text_exclusive,
 )
-
+from .model import OrbitPolicy
 
 FROZEN_ARCHIVE_FORMAT = "frozen-checkpoint-archive-v1"
 
@@ -70,11 +70,7 @@ def freeze_passing_checkpoint(
 
     source = Path(source_checkpoint)
     _validate_release_record(validation_record, source, fingerprint)
-    if (
-        isinstance(completed_updates, bool)
-        or not isinstance(completed_updates, int)
-        or completed_updates < 0
-    ):
+    if isinstance(completed_updates, bool) or not isinstance(completed_updates, int) or completed_updates < 0:
         raise ValueError("completed_updates must be a non-negative integer")
 
     # load_checkpoint validates the safe envelope, file size, sidecar, actual
@@ -96,16 +92,10 @@ def freeze_passing_checkpoint(
     expected_config = json_value(config.to_dict())
 
     environment_steps = validation_record.get("training_environment_steps")
-    if (
-        isinstance(environment_steps, bool)
-        or not isinstance(environment_steps, int)
-        or environment_steps < 0
-    ):
+    if isinstance(environment_steps, bool) or not isinstance(environment_steps, int) or environment_steps < 0:
         raise ValueError("release validation has an invalid training step count")
     if state.environment_steps != environment_steps:
-        raise ValueError(
-            "release validation training steps do not match the checkpoint"
-        )
+        raise ValueError("release validation training steps do not match the checkpoint")
     if state.completed_updates != completed_updates:
         raise ValueError("completed_updates does not match the checkpoint")
     identifier = f"release-{environment_steps:012d}-{fingerprint}"
@@ -127,9 +117,7 @@ def freeze_passing_checkpoint(
     # A unique staging name means an interrupted copy never occupies the final
     # identifier. We deliberately leave an interrupted staging directory for
     # diagnosis; the next attempt uses a different name and remains recoverable.
-    staging = Path(
-        tempfile.mkdtemp(prefix=f".{identifier}.", suffix=".tmp", dir=root)
-    )
+    staging = Path(tempfile.mkdtemp(prefix=f".{identifier}.", suffix=".tmp", dir=root))
     archived_checkpoint = staging / source.name
     archived_fingerprint = _copy_exclusive(source, archived_checkpoint)
     write_text_exclusive(
@@ -160,8 +148,7 @@ def freeze_passing_checkpoint(
     # so its presence marks a complete archive.
     if archived_fingerprint != fingerprint:
         raise OSError(
-            "archived checkpoint SHA-256 mismatch: "
-            f"recorded {fingerprint}, actual {archived_fingerprint}"
+            f"archived checkpoint SHA-256 mismatch: recorded {fingerprint}, actual {archived_fingerprint}"
         )
     # Persist every non-marker directory entry before publishing the marker.
     # This ordering keeps archive.json meaningful even across a power loss.
@@ -230,9 +217,7 @@ def _verify_existing_archive(
     except ValueError as error:
         if archive_path.exists():
             raise
-        raise ValueError(
-            f"existing archive is incomplete: {archive_path} is missing"
-        ) from error
+        raise ValueError(f"existing archive is incomplete: {archive_path} is missing") from error
 
     archived_checkpoint = destination / source_name
     try:
@@ -262,10 +247,7 @@ def _verify_existing_archive(
         expected_config=config,
         expected_model_state=OrbitPolicy().state_dict(),
     )
-    if (
-        state.environment_steps != environment_steps
-        or state.completed_updates != completed_updates
-    ):
+    if state.environment_steps != environment_steps or state.completed_updates != completed_updates:
         raise ValueError("existing archive checkpoint has a different training boundary")
     if source_checkpoint_size != archived_checkpoint.stat().st_size:
         raise ValueError("existing archive checkpoint size does not match its manifest")

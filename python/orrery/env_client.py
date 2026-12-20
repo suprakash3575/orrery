@@ -10,11 +10,12 @@ observation arrays.
 
 from __future__ import annotations
 
-from contextlib import AbstractContextManager, nullcontext
 import subprocess
+from collections.abc import Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, BinaryIO, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, BinaryIO
 
 import numpy as np
 from numpy.typing import NDArray
@@ -99,6 +100,7 @@ OBSERVATION_DIMENSIONS = {
 END_ONGOING = protocol.END_ONGOING
 END_GAME_FINISHED = protocol.END_GAME_FINISHED
 END_LEARNER_ELIMINATED = protocol.END_LEARNER_ELIMINATED
+
 
 class ProtocolFailure(RuntimeError):
     """Report that Python and the Go environment could not communicate safely."""
@@ -218,11 +220,7 @@ class EnvClient:
         )
         # Popen should supply all requested pipes. Check anyway so the client
         # never stores a missing stream and fails during a later game turn.
-        if (
-            self._process.stdin is None
-            or self._process.stdout is None
-            or self._process.stderr is None
-        ):
+        if self._process.stdin is None or self._process.stdout is None or self._process.stderr is None:
             self._process.kill()
             raise ProtocolFailure("failed to open environment process pipes")
         self._stdin: BinaryIO = self._process.stdin
@@ -303,9 +301,7 @@ class EnvClient:
 
         if schedule not in SUPPORTED_SCHEDULES:
             supported = ", ".join(sorted(SUPPORTED_SCHEDULES))
-            raise ValueError(
-                f"unsupported schedule {schedule!r}; supported schedules: {supported}"
-            )
+            raise ValueError(f"unsupported schedule {schedule!r}; supported schedules: {supported}")
 
         # Create sends configuration only; individual games begin later when
         # reset names the environment slots to start.
@@ -329,8 +325,7 @@ class EnvClient:
         # must also follow the exact layout this Python client decodes.
         if response.get("schema") != OBSERVATION_SCHEMA:
             raise ProtocolFailure(
-                f"observation schema is {response.get('schema')!r}, "
-                f"want {OBSERVATION_SCHEMA!r}"
+                f"observation schema is {response.get('schema')!r}, want {OBSERVATION_SCHEMA!r}"
             )
         # cmd/env chose its generator from the --players flag this client
         # passed. A different generator means a stale binary or a wiring
@@ -344,19 +339,15 @@ class EnvClient:
             )
         returned_schedule = _string(response, "schedule")
         if returned_schedule not in SUPPORTED_SCHEDULES:
-            raise ProtocolFailure(
-                f"environment returned unsupported schedule {returned_schedule!r}"
-            )
+            raise ProtocolFailure(f"environment returned unsupported schedule {returned_schedule!r}")
         if returned_schedule != schedule:
             raise ProtocolFailure(
-                f"environment returned schedule {returned_schedule!r}, "
-                f"requested {schedule!r}"
+                f"environment returned schedule {returned_schedule!r}, requested {schedule!r}"
             )
         returned_cursor = _integer(response, "cursor")
         if returned_cursor != cursor:
             raise ProtocolFailure(
-                f"environment returned starting cursor {returned_cursor}, "
-                f"requested {cursor}"
+                f"environment returned starting cursor {returned_cursor}, requested {cursor}"
             )
         # Store only after every compatibility check above has passed. This
         # prevents close from treating a rejected create as a live environment.
@@ -393,9 +384,7 @@ class EnvClient:
         with _profile_phase(self._profiler, "reset_observation_decode"):
             return _episodes_from_binary(decoded)
 
-    def step(
-        self, actions: Mapping[int, Sequence[SlotAction]]
-    ) -> list[StepResult]:
+    def step(self, actions: Mapping[int, Sequence[SlotAction]]) -> list[StepResult]:
         """Advance every named environment by one turn using its action list."""
 
         # env-v3 represents an idle source as -1 and a launch as its target
@@ -478,9 +467,7 @@ class EnvClient:
             return
         if self._exchange_in_flight:
             self._abort()
-            raise ProtocolFailure(
-                "cannot close cleanly while a protocol response is pending"
-            )
+            raise ProtocolFailure("cannot close cleanly while a protocol response is pending")
         try:
             if self._created and self._process.poll() is None:
                 # Close is a normal protocol exchange only when create succeeded
@@ -504,17 +491,12 @@ class EnvClient:
                 extra_stdout = _process_output_text(self._stdout.read())
                 if return_code != 0:
                     raise ProtocolFailure(
-                        f"environment exited with status {return_code}: "
-                        f"{diagnostics.strip()}"
+                        f"environment exited with status {return_code}: {diagnostics.strip()}"
                     )
                 if diagnostics:
-                    raise ProtocolFailure(
-                        f"environment wrote unexpected stderr: {diagnostics!r}"
-                    )
+                    raise ProtocolFailure(f"environment wrote unexpected stderr: {diagnostics!r}")
                 if extra_stdout:
-                    raise ProtocolFailure(
-                        f"environment wrote extra stdout after close: {extra_stdout!r}"
-                    )
+                    raise ProtocolFailure(f"environment wrote extra stdout after close: {extra_stdout!r}")
         finally:
             # Mark the client closed in every path and kill a child that did not
             # complete the graceful shutdown above.

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
-from typing import Sequence
+from collections.abc import Sequence
+from dataclasses import dataclass
 
 import numpy as np
 import torch
@@ -18,7 +18,6 @@ from .env_client import (
     Observation,
     SlotAction,
 )
-
 
 # Number of learned features used to describe each body or player. A larger
 # value gives the model more capacity but increases memory and computation.
@@ -105,9 +104,7 @@ class ObservationBatch:
         for name in ("bodies", "players"):
             tensor = getattr(self, name)
             if not tensor.is_floating_point():
-                raise TypeError(
-                    f"{name} must use a floating-point dtype, got {tensor.dtype}"
-                )
+                raise TypeError(f"{name} must use a floating-point dtype, got {tensor.dtype}")
         for name in ("body_mask", "owned_mask", "player_mask", "target_mask"):
             tensor = getattr(self, name)
             if tensor.dtype != torch.bool:
@@ -152,24 +149,12 @@ class ObservationBatch:
         # torch.from_numpy then exposes the stacked values as a Torch tensor
         # without changing their order or converting decimal/bool data types.
         batch = cls(
-            bodies=torch.from_numpy(
-                np.stack([observation.bodies for observation in observations])
-            ),
-            players=torch.from_numpy(
-                np.stack([observation.players for observation in observations])
-            ),
-            body_mask=torch.from_numpy(
-                np.stack([observation.body_mask for observation in observations])
-            ),
-            owned_mask=torch.from_numpy(
-                np.stack([observation.owned_mask for observation in observations])
-            ),
-            player_mask=torch.from_numpy(
-                np.stack([observation.player_mask for observation in observations])
-            ),
-            target_mask=torch.from_numpy(
-                np.stack([observation.target_mask for observation in observations])
-            ),
+            bodies=torch.from_numpy(np.stack([observation.bodies for observation in observations])),
+            players=torch.from_numpy(np.stack([observation.players for observation in observations])),
+            body_mask=torch.from_numpy(np.stack([observation.body_mask for observation in observations])),
+            owned_mask=torch.from_numpy(np.stack([observation.owned_mask for observation in observations])),
+            player_mask=torch.from_numpy(np.stack([observation.player_mask for observation in observations])),
+            target_mask=torch.from_numpy(np.stack([observation.target_mask for observation in observations])),
         )
         return batch if device is None else batch.to(device)
 
@@ -466,10 +451,7 @@ class OrbitPolicy(nn.Module):
 def policy_device(policy: nn.Module) -> torch.device:
     """Return the one device shared by a policy's parameters and buffers."""
 
-    devices = {
-        tensor.device
-        for tensor in (*tuple(policy.parameters()), *tuple(policy.buffers()))
-    }
+    devices = {tensor.device for tensor in (*tuple(policy.parameters()), *tuple(policy.buffers()))}
     if len(devices) > 1:
         raise ValueError(f"policy parameters and buffers span devices {devices}")
     return next(iter(devices), torch.device("cpu"))
@@ -478,15 +460,10 @@ def policy_device(policy: nn.Module) -> torch.device:
 def require_evaluation_mode(policy: nn.Module, operation: str) -> None:
     """Require deterministic module behavior for a PPO lifecycle operation."""
 
-    training_modules = [
-        name or "<policy>"
-        for name, module in policy.named_modules()
-        if module.training
-    ]
+    training_modules = [name or "<policy>" for name, module in policy.named_modules() if module.training]
     if training_modules:
         raise ValueError(
-            f"policy must be in evaluation mode during {operation}; "
-            f"training modules: {training_modules}"
+            f"policy must be in evaluation mode during {operation}; training modules: {training_modules}"
         )
 
 
@@ -524,9 +501,7 @@ def run_policy_for_collection(
     # silently bypass that override. Subclasses, small test policies, and other
     # caller-supplied modules therefore keep their ordinary forward method.
     output = (
-        policy.forward_for_collection(observation)
-        if type(policy) is OrbitPolicy
-        else policy(observation)
+        policy.forward_for_collection(observation) if type(policy) is OrbitPolicy else policy(observation)
     )
     # Both branches must still return the same structured actor-critic result.
     # Rejecting another type here prevents later sampling code from failing
@@ -733,9 +708,7 @@ def _sample_actions(
         # zero solely as an indexing-safe fallback; validation still fails and
         # a later substep will prevent that placeholder action from reaching Go.
         has_legal_target = legal_targets.any(dim=-1)
-        finite_legal_scores = (
-            torch.isfinite(selected_logits) | ~legal_targets
-        ).all(dim=-1)
+        finite_legal_scores = (torch.isfinite(selected_logits) | ~legal_targets).all(dim=-1)
         valid_target_rows = has_legal_target & finite_legal_scores
 
         fallback_targets = torch.zeros_like(legal_targets)
@@ -898,9 +871,7 @@ def _validate_sampling_alignment(
     if output.launch_logits.device != observation.bodies.device:
         raise ValueError("policy output and observation batch must share one device")
     if output.launch_logits.shape[0] != observation.batch_size:
-        raise ValueError(
-            "policy output and observation batch must contain the same batch size"
-        )
+        raise ValueError("policy output and observation batch must contain the same batch size")
 
 
 def _validate_sampled_target_logits(selected_logits: Tensor) -> None:

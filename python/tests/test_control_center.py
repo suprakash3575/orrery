@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -99,15 +99,28 @@ def test_resume_requires_matching_config_and_existing_checkpoint(tmp_path: Path)
     checkpoint = run / "checkpoints" / "update-000050.pt"
     checkpoint.write_bytes(b"fixture")
     (run / "run-config.json").write_text(json.dumps(load_run_config(config).to_dict()))
-    (run / "manifest.json").write_text(json.dumps({"checkpoints": [{"file": "checkpoints/update-000050.pt"}]}))
+    (run / "manifest.json").write_text(
+        json.dumps({"checkpoints": [{"file": "checkpoints/update-000050.pt"}]})
+    )
     calls: list = []
 
-    main_menu(tmp_path, read=_inputs("2", "1", "1", "needed more validation", "0"), show=lambda _: None, launch=_launcher(calls))
+    main_menu(
+        tmp_path,
+        read=_inputs("2", "1", "1", "needed more validation", "0"),
+        show=lambda _: None,
+        launch=_launcher(calls),
+    )
 
     command = calls[0][0]
     assert command[1:] == [
-        "-m", "orrery.train", "--config", str(config), "--resume", str(checkpoint),
-        "--review-reason", "needed more validation",
+        "-m",
+        "orrery.train",
+        "--config",
+        str(config),
+        "--resume",
+        str(checkpoint),
+        "--review-reason",
+        "needed more validation",
     ]
 
 
@@ -128,15 +141,32 @@ def test_protected_evaluation_refuses_missing_spending_ledger(tmp_path: Path) ->
 def test_protected_evaluation_requires_exact_spend_phrase(tmp_path: Path) -> None:
     archive = tmp_path / "runs" / "archive" / "release-two"
     archive.mkdir(parents=True)
-    (archive / "archive.json").write_text(json.dumps({"identifier": "release-two", "checkpoint_sha256": "new"}))
+    (archive / "archive.json").write_text(
+        json.dumps({"identifier": "release-two", "checkpoint_sha256": "new"})
+    )
     ledger = tmp_path / "runs" / "evaluation-pools-v1.json"
-    ledger.write_text(json.dumps({"pools": [
-        {"name": "eval-1", "status": "spent-complete", "attempt": {"checkpoint_sha256": "old", "archive_identifier": "release-one"}},
-        {"name": "eval-2", "status": "available", "attempt": None},
-    ]}))
+    ledger.write_text(
+        json.dumps(
+            {
+                "pools": [
+                    {
+                        "name": "eval-1",
+                        "status": "spent-complete",
+                        "attempt": {"checkpoint_sha256": "old", "archive_identifier": "release-one"},
+                    },
+                    {"name": "eval-2", "status": "available", "attempt": None},
+                ]
+            }
+        )
+    )
     calls: list = []
 
-    main_menu(tmp_path, read=_inputs("5", "1", "yes", "5", "1", "SPEND eval-2", "0"), show=lambda _: None, launch=_launcher(calls))
+    main_menu(
+        tmp_path,
+        read=_inputs("5", "1", "yes", "5", "1", "SPEND eval-2", "0"),
+        show=lambda _: None,
+        launch=_launcher(calls),
+    )
 
     assert len(calls) == 1
     assert calls[0][0][1:] == ["-m", "orrery.evaluate", "--archive", str(archive), "--spend-eval", "eval-2"]
@@ -148,7 +178,9 @@ def test_menu_validates_selected_checkpoint(tmp_path: Path) -> None:
     checkpoint = run / "checkpoints" / "update-000050.pt"
     checkpoint.write_bytes(b"fixture")
     (run / "run-config.json").write_text("{}")
-    (run / "manifest.json").write_text(json.dumps({"checkpoints": [{"file": "checkpoints/update-000050.pt"}]}))
+    (run / "manifest.json").write_text(
+        json.dumps({"checkpoints": [{"file": "checkpoints/update-000050.pt"}]})
+    )
     calls: list = []
 
     main_menu(tmp_path, read=_inputs("7", "1", "1", "0"), show=lambda _: None, launch=_launcher(calls))

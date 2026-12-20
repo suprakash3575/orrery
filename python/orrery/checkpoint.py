@@ -2,20 +2,20 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import hashlib
 import os
-from pathlib import Path
 import random
 import tempfile
-from typing import Any, Mapping
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
 
 from .config import RunConfig, run_config_from_mapping
 from .jsonio import json_value, read_json_object, write_json_atomic, write_text_atomic
-
 
 CHECKPOINT_ENVELOPE_FORMAT = "checkpoint-envelope-v2"
 SUPPORTED_CHECKPOINT_FORMAT = "checkpoint-v2"
@@ -168,12 +168,8 @@ def load_checkpoint(
     try:
         run_config_from_mapping(envelope["run_config"])
     except (TypeError, ValueError) as error:
-        raise ValueError(
-            f"checkpoint records an unsupported run configuration: {error}"
-        ) from error
-    if expected_config is not None and envelope["run_config"] != json_value(
-        expected_config.to_dict()
-    ):
+        raise ValueError(f"checkpoint records an unsupported run configuration: {error}") from error
+    if expected_config is not None and envelope["run_config"] != json_value(expected_config.to_dict()):
         raise ValueError("checkpoint run configuration does not match the requested run")
     if expected_model_state is not None and envelope["model_tensors"] != (
         _model_tensor_metadata(expected_model_state)
@@ -192,8 +188,7 @@ def load_checkpoint(
     # be hundreds of megabytes; the later hash still detects same-size changes.
     if size != envelope["checkpoint_size_bytes"]:
         raise ValueError(
-            "checkpoint size mismatch: "
-            f"recorded {envelope['checkpoint_size_bytes']}, actual {size}"
+            f"checkpoint size mismatch: recorded {envelope['checkpoint_size_bytes']}, actual {size}"
         )
     actual = sha256_file(source)
     if recorded != actual:
@@ -267,12 +262,8 @@ def recorded_checkpoint_fingerprint(path: str | Path) -> str:
     try:
         recorded = fingerprint_path.read_text().strip()
     except FileNotFoundError as error:
-        raise ValueError(
-            f"checkpoint SHA-256 sidecar is missing: {fingerprint_path}"
-        ) from error
-    if len(recorded) != 64 or any(
-        character not in "0123456789abcdef" for character in recorded
-    ):
+        raise ValueError(f"checkpoint SHA-256 sidecar is missing: {fingerprint_path}") from error
+    if len(recorded) != 64 or any(character not in "0123456789abcdef" for character in recorded):
         raise ValueError("checkpoint SHA-256 sidecar is invalid")
     return recorded
 
@@ -307,21 +298,19 @@ def _validate_envelope(envelope: Mapping[str, Any], checkpoint: Path) -> None:
     if set(envelope) != expected_fields:
         raise ValueError("checkpoint metadata envelope has an invalid structure")
     if envelope["envelope_format"] != CHECKPOINT_ENVELOPE_FORMAT:
-        raise ValueError(
-            f"unsupported checkpoint envelope format {envelope['envelope_format']!r}"
-        )
+        raise ValueError(f"unsupported checkpoint envelope format {envelope['envelope_format']!r}")
     if envelope["checkpoint_format"] != SUPPORTED_CHECKPOINT_FORMAT:
-        raise ValueError(
-            f"unsupported checkpoint format {envelope['checkpoint_format']!r}"
-        )
+        raise ValueError(f"unsupported checkpoint format {envelope['checkpoint_format']!r}")
     if envelope["checkpoint_file"] != checkpoint.name:
         raise ValueError("checkpoint metadata envelope names a different file")
     size = envelope["checkpoint_size_bytes"]
     if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
         raise ValueError("checkpoint metadata envelope has an invalid file size")
     fingerprint = envelope["sha256"]
-    if not isinstance(fingerprint, str) or len(fingerprint) != 64 or any(
-        character not in "0123456789abcdef" for character in fingerprint
+    if (
+        not isinstance(fingerprint, str)
+        or len(fingerprint) != 64
+        or any(character not in "0123456789abcdef" for character in fingerprint)
     ):
         raise ValueError("checkpoint metadata envelope has an invalid SHA-256")
     if not isinstance(envelope["run_config"], dict):

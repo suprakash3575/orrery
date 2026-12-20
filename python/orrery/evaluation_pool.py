@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
+import fcntl
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
-import fcntl
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping, TypeVar
+from typing import Any, TypeVar
 from uuid import uuid4
 
 from .checkpoint import sha256_file
 from .config import RunConfig, SeedRange
 from .jsonio import json_object_copy, read_json_object, write_json_atomic
 from .paths import REPOSITORY_ROOT
-
 
 EVALUATION_POOL_MANIFEST_FORMAT = "evaluation-pool-manifest-v1"
 # Every training run and frozen checkpoint shares this one repository-level
@@ -24,9 +24,7 @@ EVALUATION_POOL_MANIFEST_FORMAT = "evaluation-pool-manifest-v1"
 # so deleting it, using a fresh clone, or evaluating on another machine without
 # copying this manifest loses spending history and can incorrectly re-offer
 # eval-1. Preserve and transfer this file with official evaluation artifacts.
-DEFAULT_EVALUATION_POOL_MANIFEST = (
-    REPOSITORY_ROOT / "runs" / "evaluation-pools-v1.json"
-)
+DEFAULT_EVALUATION_POOL_MANIFEST = REPOSITORY_ROOT / "runs" / "evaluation-pools-v1.json"
 POOL_AVAILABLE = "available"
 POOL_SPENT_INCOMPLETE = "spent-incomplete"
 POOL_SPENT_COMPLETE = "spent-complete"
@@ -131,20 +129,13 @@ def claim_evaluation_pool(
         # The first available item is the only legal selection. Earlier items
         # may be complete or incomplete; either status means they were spent.
         next_pool = next(
-            (
-                pool
-                for pool in manifest["pools"]
-                if pool["status"] == POOL_AVAILABLE
-            ),
+            (pool for pool in manifest["pools"] if pool["status"] == POOL_AVAILABLE),
             None,
         )
         if next_pool is None:
             raise ValueError("all protected evaluation pools have been spent")
         if next_pool["name"] != selection:
-            raise ValueError(
-                f"next protected evaluation pool is {next_pool['name']!r}, "
-                f"not {selection!r}"
-            )
+            raise ValueError(f"next protected evaluation pool is {next_pool['name']!r}, not {selection!r}")
 
         # A protected pool is one independent final exam for one frozen model.
         # Once any earlier pool has exposed its boards to a checkpoint, neither
@@ -157,13 +148,11 @@ def claim_evaluation_pool(
                 continue
             if attempt["archive_identifier"] == archive_identifier:
                 raise ValueError(
-                    f"archive {archive_identifier!r} already spent "
-                    f"protected evaluation pool {pool['name']!r}"
+                    f"archive {archive_identifier!r} already spent protected evaluation pool {pool['name']!r}"
                 )
             if attempt["checkpoint_sha256"] == checkpoint_sha256:
                 raise ValueError(
-                    "checkpoint SHA-256 already spent protected evaluation "
-                    f"pool {pool['name']!r}"
+                    f"checkpoint SHA-256 already spent protected evaluation pool {pool['name']!r}"
                 )
 
         # This is the irreversible transition. It happens while the manifest
@@ -273,8 +262,7 @@ def complete_evaluation_pool(
     actual_result_sha256 = sha256_file(result_path)
     if actual_result_sha256 != result_sha256:
         raise ValueError(
-            "evaluation result SHA-256 mismatch: "
-            f"recorded {result_sha256}, actual {actual_result_sha256}"
+            f"evaluation result SHA-256 mismatch: recorded {result_sha256}, actual {actual_result_sha256}"
         )
     finish_time = completed_at if completed_at is not None else _utc_now()
     if not isinstance(finish_time, str) or not finish_time.strip():
@@ -374,9 +362,7 @@ def _validate_manifest(manifest: Mapping[str, Any], config: RunConfig) -> None:
     if set(manifest) != {"format", "contract", "pools"}:
         raise ValueError("evaluation pool manifest has an invalid structure")
     if manifest["format"] != EVALUATION_POOL_MANIFEST_FORMAT:
-        raise ValueError(
-            f"unsupported evaluation pool manifest format {manifest['format']!r}"
-        )
+        raise ValueError(f"unsupported evaluation pool manifest format {manifest['format']!r}")
     if manifest["contract"] != config.contract:
         raise ValueError("evaluation pool manifest has a different RL contract")
     pools = manifest["pools"]
@@ -442,9 +428,7 @@ def _validate_attempt(attempt: object, status: str, pool_name: str) -> None:
         raise ValueError(f"evaluation pool {pool_name!r} has an invalid attempt")
     for field in ("id", "archive_identifier", "started_at"):
         if not isinstance(attempt[field], str) or not attempt[field].strip():
-            raise ValueError(
-                f"evaluation pool {pool_name!r} has an invalid {field}"
-            )
+            raise ValueError(f"evaluation pool {pool_name!r} has an invalid {field}")
     _validate_sha256(attempt["checkpoint_sha256"])
     if status == POOL_SPENT_INCOMPLETE:
         if attempt["completed_at"] is not None or attempt["result"] is not None:
@@ -471,8 +455,10 @@ def _validate_sha256(value: object) -> None:
     This method checks the representation; callers separately hash file bytes.
     """
 
-    if not isinstance(value, str) or len(value) != 64 or any(
-        character not in "0123456789abcdef" for character in value
+    if (
+        not isinstance(value, str)
+        or len(value) != 64
+        or any(character not in "0123456789abcdef" for character in value)
     ):
         raise ValueError("SHA-256 fingerprint must be 64 lowercase hexadecimal characters")
 
@@ -517,4 +503,4 @@ def _utc_now() -> str:
     timestamps from machines in different local time zones remain comparable.
     """
 
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")

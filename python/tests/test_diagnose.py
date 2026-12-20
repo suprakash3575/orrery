@@ -81,18 +81,34 @@ def _fake_runner(calls: list, *, start_planets: int, final_planets: int, turns: 
         for seed in range(seeds.start, seeds.end):
             for seat in range(4):
                 for turn in range(turns):
-                    kwargs["on_turn"](TurnRecord(
-                        seat, seed, seat, turn, _board(start_planets), -0.9,
-                        tuple(SlotAction() for _ in range(BODY_SLOTS)),
-                    ))
-                kwargs["on_game_end"](GameEndRecord(
-                    seat, seed, seat, turns, _board(final_planets), -1.0, end_reason,
-                ))
+                    kwargs["on_turn"](
+                        TurnRecord(
+                            seat,
+                            seed,
+                            seat,
+                            turn,
+                            _board(start_planets),
+                            -0.9,
+                            tuple(SlotAction() for _ in range(BODY_SLOTS)),
+                        )
+                    )
+                kwargs["on_game_end"](
+                    GameEndRecord(
+                        seat,
+                        seed,
+                        seat,
+                        turns,
+                        _board(final_planets),
+                        -1.0,
+                        end_reason,
+                    )
+                )
                 outcomes.append(EvaluationOutcome(seed, seat, -1.0, turns, end_reason, 0))
         return EvaluationResult(
             tuple(outcomes),
             {
-                **kwargs["expected_metadata"], "engine": "test",
+                **kwargs["expected_metadata"],
+                "engine": "test",
                 "dimensions": OBSERVATION_DIMENSIONS,
                 "evaluation": {"policy": "eval-policy-v2", "device": "cpu"},
             },
@@ -129,10 +145,20 @@ def _run(tmp_path: Path):
     fingerprint = "a" * 64
     (run / "checkpoints" / "update-000050.pt.sha256").write_text(fingerprint + "\n")
     (run / "run-config.json").write_text(json.dumps(config.to_dict()))
-    (run / "manifest.json").write_text(json.dumps({"checkpoints": [{
-        "file": "checkpoints/update-000050.pt", "sha256": fingerprint,
-        "completed_updates": 50, "environment_steps": 1_638_400,
-    }]}))
+    (run / "manifest.json").write_text(
+        json.dumps(
+            {
+                "checkpoints": [
+                    {
+                        "file": "checkpoints/update-000050.pt",
+                        "sha256": fingerprint,
+                        "completed_updates": 50,
+                        "environment_steps": 1_638_400,
+                    }
+                ]
+            }
+        )
+    )
     state = SimpleNamespace(config=config, model_state={}, completed_updates=50, environment_steps=1_638_400)
     return run, checkpoint, state
 
@@ -180,8 +206,12 @@ def test_explicit_opponent_reaches_the_runner_and_the_report(tmp_path: Path) -> 
         (1_010_000, "not inside the reusable validation seeds"),
     ],
     ids=[
-        "default: first validation seeds", "fresh maps", "last full range",
-        "starts in training maps", "runs past the end", "starts in evaluation pool 1",
+        "default: first validation seeds",
+        "fresh maps",
+        "last full range",
+        "starts in training maps",
+        "runs past the end",
+        "starts in evaluation pool 1",
     ],
 )
 def test_diagnosis_seed_range(seed_start: int | None, expected: tuple[int, int] | str) -> None:
@@ -269,9 +299,7 @@ def test_a_planet_lost_on_the_final_move_appears_in_the_final_board(tmp_path: Pa
 
     run, checkpoint, state = _run(tmp_path)
     out = tmp_path / "diagnosis"
-    runner = _fake_runner(
-        [], start_planets=1, final_planets=0, turns=2, end_reason=END_LEARNER_ELIMINATED
-    )
+    runner = _fake_runner([], start_planets=1, final_planets=0, turns=2, end_reason=END_LEARNER_ELIMINATED)
 
     diagnose_games(
         checkpoint=checkpoint,
@@ -285,7 +313,9 @@ def test_a_planet_lost_on_the_final_move_appears_in_the_final_board(tmp_path: Pa
         loader_options={"loader": lambda _path, **_kwargs: state, "policy_factory": _Policy},
     )
 
-    lines = [json.loads(line) for line in (out / "traces" / "seed-1000000-seat-0.ndjson").read_text().splitlines()]
+    lines = [
+        json.loads(line) for line in (out / "traces" / "seed-1000000-seat-0.ndjson").read_text().splitlines()
+    ]
     assert [line["turn"] for line in lines] == [0, 1, 2]
     assert [line["planets"]["me"] for line in lines] == [1, 1, 0]
     assert "final" not in lines[1]

@@ -9,8 +9,8 @@ from types import MappingProxyType
 from typing import Any, Protocol
 
 import numpy as np
-from numpy.typing import NDArray
 import torch
+from numpy.typing import NDArray
 from torch import Tensor, nn
 
 from .env_client import Episode, StepResult
@@ -19,8 +19,8 @@ from .model import (
     ObservationBatch,
     PolicyOutput,
     SampledActionBatch,
-    policy_validation_flags,
     policy_device,
+    policy_validation_flags,
     require_evaluation_mode,
     run_policy,
     run_policy_for_collection,
@@ -30,7 +30,6 @@ from .model import (
 )
 from .ppo import collection_joint_log_prob, validate_collection_log_prob
 from .profiling import PhaseProfiler, profile_phase
-
 
 REQUIRED_REPLAY_METADATA = frozenset(("engine", "schema", "generator", "opponent"))
 
@@ -103,11 +102,7 @@ class RolloutBatch:
     def __post_init__(self) -> None:
         """Reject misaligned storage before an optimizer can train from it."""
 
-        if (
-            isinstance(self.time_steps, bool)
-            or not isinstance(self.time_steps, int)
-            or self.time_steps < 1
-        ):
+        if isinstance(self.time_steps, bool) or not isinstance(self.time_steps, int) or self.time_steps < 1:
             raise ValueError("time_steps must be a positive integer")
         if not self.environment_ids:
             raise ValueError("environment_ids must contain at least one environment")
@@ -117,15 +112,11 @@ class RolloutBatch:
         replay_metadata = deepcopy(dict(self.replay_metadata))
         missing_metadata = sorted(REQUIRED_REPLAY_METADATA - replay_metadata.keys())
         if missing_metadata:
-            raise ValueError(
-                f"replay_metadata is missing required fields {missing_metadata}"
-            )
+            raise ValueError(f"replay_metadata is missing required fields {missing_metadata}")
         for name in REQUIRED_REPLAY_METADATA:
             value = replay_metadata[name]
             if not isinstance(value, str) or not value:
-                raise ValueError(
-                    f"replay_metadata field {name!r} must be a non-empty string"
-                )
+                raise ValueError(f"replay_metadata field {name!r} must be a non-empty string")
         # Copy before making the top-level mapping read-only. This separates
         # the stored replay identity from EnvClient.metadata, which can be
         # replaced by a later create call in another lifecycle.
@@ -138,8 +129,7 @@ class RolloutBatch:
         transition_count = self.time_steps * len(self.environment_ids)
         if self.observations.batch_size != transition_count:
             raise ValueError(
-                "observations contain "
-                f"{self.observations.batch_size} transitions, want {transition_count}"
+                f"observations contain {self.observations.batch_size} transitions, want {transition_count}"
             )
         if self.next_observations.batch_size != transition_count:
             raise ValueError(
@@ -149,8 +139,7 @@ class RolloutBatch:
             )
         if self.actions.launches.shape[0] != transition_count:
             raise ValueError(
-                f"actions contain {self.actions.launches.shape[0]} transitions, "
-                f"want {transition_count}"
+                f"actions contain {self.actions.launches.shape[0]} transitions, want {transition_count}"
             )
 
         vector_fields = (
@@ -170,10 +159,7 @@ class RolloutBatch:
         for name in vector_fields:
             tensor = getattr(self, name)
             if tuple(tensor.shape) != (transition_count,):
-                raise ValueError(
-                    f"{name} has shape {tuple(tensor.shape)}, "
-                    f"want {(transition_count,)}"
-                )
+                raise ValueError(f"{name} has shape {tuple(tensor.shape)}, want {(transition_count,)}")
 
         float_fields = (
             "old_log_probabilities",
@@ -187,13 +173,9 @@ class RolloutBatch:
         for name in float_fields:
             tensor = getattr(self, name)
             if not tensor.is_floating_point():
-                raise TypeError(
-                    f"{name} must use a floating-point dtype, got {tensor.dtype}"
-                )
+                raise TypeError(f"{name} must use a floating-point dtype, got {tensor.dtype}")
             if tensor.dtype != expected_dtype:
-                raise TypeError(
-                    f"{name} must use {expected_dtype} to match values, got {tensor.dtype}"
-                )
+                raise TypeError(f"{name} must use {expected_dtype} to match values, got {tensor.dtype}")
             if not torch.all(torch.isfinite(tensor)):
                 raise ValueError(f"{name} must contain only finite values")
 
@@ -268,8 +250,7 @@ class RolloutBatch:
 
         if tensor.ndim == 0 or tensor.shape[0] != self.transition_count:
             raise ValueError(
-                "tensor must have one leading row per rollout transition, "
-                f"got shape {tuple(tensor.shape)}"
+                f"tensor must have one leading row per rollout transition, got shape {tuple(tensor.shape)}"
             )
         return tensor.reshape(
             self.time_steps,
@@ -320,8 +301,7 @@ class CollectedRollout:
         continuation_ids = tuple(episode.env_id for episode in self.next_episodes)
         if continuation_ids != self.batch.environment_ids:
             raise ValueError(
-                f"continuation environment IDs are {continuation_ids}, "
-                f"want {self.batch.environment_ids}"
+                f"continuation environment IDs are {continuation_ids}, want {self.batch.environment_ids}"
             )
 
 
@@ -502,9 +482,7 @@ def _transfer_collection_payload(
     """
 
     if validation_flags.ndim != 1 or validation_flags.dtype != torch.bool:
-        raise TypeError(
-            "collection validation flags must be a one-dimensional bool tensor"
-        )
+        raise TypeError("collection validation flags must be a one-dimensional bool tensor")
     if validation_flags.device != actions.targets.device:
         raise ValueError("collection actions and validation flags must share one device")
 
@@ -520,19 +498,22 @@ def _transfer_collection_payload(
     # does not copy. The targets are ``torch.long``, which SampledActionBatch
     # enforces, so the array is int64 and cannot carry a Boolean that the
     # encoder's integer check would miss.
-    payload = torch.cat(
-        (
-            packed_tensor.reshape(-1),
-            validation_flags.to(dtype=packed_tensor.dtype),
+    payload = (
+        torch.cat(
+            (
+                packed_tensor.reshape(-1),
+                validation_flags.to(dtype=packed_tensor.dtype),
+            )
         )
-    ).detach().cpu().numpy()
+        .detach()
+        .cpu()
+        .numpy()
+    )
 
     # Slicing and reshaping make views, not copies. The views are marked
     # read-only because CollectedTransition is frozen and the array records
     # exactly what was sent to Go.
-    packed_action_targets = payload[:action_value_count].reshape(
-        actions.targets.shape
-    )
+    packed_action_targets = payload[:action_value_count].reshape(actions.targets.shape)
     packed_action_targets.flags.writeable = False
     validation_passed = bool(np.all(payload[action_value_count:] == 1))
     return packed_action_targets, validation_passed
@@ -815,15 +796,9 @@ def _advance_finished_slots(
 
     results = transition.results
     next_observation = transition.next_observation
-    finished_ids = tuple(
-        result.env_id
-        for result in results
-        if result.terminated or result.truncated
-    )
+    finished_ids = tuple(result.env_id for result in results if result.terminated or result.truncated)
     next_active: dict[int, Episode] = {
-        result.env_id: result
-        for result in results
-        if not (result.terminated or result.truncated)
+        result.env_id: result for result in results if not (result.terminated or result.truncated)
     }
     if not finished_ids:
         # For a continuing game, Go's observation after turn t is exactly
@@ -977,9 +952,7 @@ def _require_generator_device(
         return
     generator_device = torch.device(generator.device)
     if generator_device.type != policy_device.type:
-        raise ValueError(
-            f"generator uses {generator_device}, but policy uses {policy_device}"
-        )
+        raise ValueError(f"generator uses {generator_device}, but policy uses {policy_device}")
 
 
 def _ordered_episodes(
@@ -1007,8 +980,7 @@ def _ordered_results(
         raise RuntimeError("environment returned duplicate step-result IDs")
     if set(by_id) != set(environment_ids):
         raise RuntimeError(
-            f"environment returned step-result IDs {tuple(sorted(by_id))}, "
-            f"want {environment_ids}"
+            f"environment returned step-result IDs {tuple(sorted(by_id))}, want {environment_ids}"
         )
     return tuple(by_id[env_id] for env_id in environment_ids)
 
@@ -1022,9 +994,7 @@ def _ordered_reset_episodes(
     ordered = _ordered_episodes(episodes, "reset episodes")
     actual_ids = tuple(episode.env_id for episode in ordered)
     if actual_ids != expected_ids:
-        raise RuntimeError(
-            f"environment reset IDs {actual_ids}, want finished IDs {expected_ids}"
-        )
+        raise RuntimeError(f"environment reset IDs {actual_ids}, want finished IDs {expected_ids}")
     return ordered
 
 
@@ -1043,9 +1013,7 @@ def _validate_episode_identity(
                 f"{before} to {after} during one step"
             )
         if result.terminated and result.truncated:
-            raise RuntimeError(
-                f"environment {episode.env_id} returned both boundary flags"
-            )
+            raise RuntimeError(f"environment {episode.env_id} returned both boundary flags")
 
 
 def _concatenate_observations(

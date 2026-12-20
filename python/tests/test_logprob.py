@@ -224,9 +224,7 @@ def _observation_batch() -> ObservationBatch:
     player_mask = torch.zeros((batch_size, PLAYER_SLOTS), dtype=torch.bool)
     player_mask[:, :2] = True
 
-    target_mask = torch.zeros(
-        (batch_size, BODY_SLOTS, BODY_SLOTS), dtype=torch.bool
-    )
+    target_mask = torch.zeros((batch_size, BODY_SLOTS, BODY_SLOTS), dtype=torch.bool)
     # Game 0 source 1 and game 1 source 2 are owned but have no targets. Their
     # fully masked rows must contribute exact zero without a distribution.
     target_mask[0, 0, 2:4] = True
@@ -278,10 +276,13 @@ def _sampling_log_prob_oracle(
     for game in range(observation.batch_size):
         # This selected sum is a differentiable zero even if a future fixture
         # contains no launchable sources in one game.
-        game_total = output.launch_logits[
-            game,
-            observation.launchable_mask[game],
-        ].sum() * 0.0
+        game_total = (
+            output.launch_logits[
+                game,
+                observation.launchable_mask[game],
+            ].sum()
+            * 0.0
+        )
 
         # Match the mathematical contract in two explicit stages: every
         # launch decision first, followed by targets only for actual launches.
@@ -289,9 +290,7 @@ def _sampling_log_prob_oracle(
             if not observation.launchable_mask[game, source]:
                 continue
             launch = actions.launches[game, source].to(output.launch_logits.dtype)
-            game_total = game_total + Bernoulli(
-                logits=output.launch_logits[game, source]
-            ).log_prob(launch)
+            game_total = game_total + Bernoulli(logits=output.launch_logits[game, source]).log_prob(launch)
 
         for source in range(BODY_SLOTS):
             if not actions.launches[game, source]:
@@ -301,9 +300,7 @@ def _sampling_log_prob_oracle(
                 ~legal_targets,
                 -torch.inf,
             )
-            game_total = game_total + Categorical(logits=logits).log_prob(
-                actions.targets[game, source]
-            )
+            game_total = game_total + Categorical(logits=logits).log_prob(actions.targets[game, source])
 
         game_totals.append(game_total)
 

@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import csv
-from copy import copy
 import json
 import math
-from pathlib import Path
 import shutil
+from copy import copy
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -44,7 +44,6 @@ from orrery.train import (
     run_training,
     schedule_values,
 )
-
 
 CONFIG = Path(__file__).resolve().parents[2] / "configs" / "rl-v2-2p.toml"
 # What the real runner records about how it chose actions. Fake runners
@@ -196,12 +195,9 @@ def test_episode_metrics_bulk_transfer_matches_the_previous_row_loop() -> None:
                 continue
             reward = float(rollout.rewards[row].item())
             players = rollout.next_observations.players[row]
-            learner = math.expm1(
-                float(players[0, 0].item()) * math.log1p(scale)
-            )
+            learner = math.expm1(float(players[0, 0].item()) * math.log1p(scale))
             strongest_opponent = max(
-                math.expm1(float(players[opponent, 0].item()) * math.log1p(scale))
-                for opponent in (1, 2, 3)
+                math.expm1(float(players[opponent, 0].item()) * math.log1p(scale)) for opponent in (1, 2, 3)
             )
             finished_rewards.append(reward)
             lengths.append(int(rollout.turns[row].item()))
@@ -224,9 +220,7 @@ def test_episode_metrics_bulk_transfer_matches_the_previous_row_loop() -> None:
             draws=draws,
             mean_episode_length=mean(lengths),
             mean_ship_advantage=mean(advantages),
-            no_launch_rate=(
-                no_launch_count / decision_count if decision_count else 0.0
-            ),
+            no_launch_rate=(no_launch_count / decision_count if decision_count else 0.0),
             launches_per_episode=mean(completed_launches),
         )
 
@@ -289,9 +283,7 @@ def test_ship_advantage_compares_the_learner_with_the_strongest_opponent(
         environment_ids=(0,),
         environment_count=1,
         transition_count=1,
-        observations=SimpleNamespace(
-            launchable_mask=torch.zeros((1, 44), dtype=torch.bool)
-        ),
+        observations=SimpleNamespace(launchable_mask=torch.zeros((1, 44), dtype=torch.bool)),
         actions=SimpleNamespace(launches=torch.zeros((1, 44), dtype=torch.bool)),
         terminated=torch.tensor([True]),
         rewards=torch.tensor([0.0]),
@@ -347,8 +339,7 @@ def test_one_real_update_writes_config_and_complete_metrics(
     assert "environment: engine=" in output
     assert "update=1 progress: collecting 4 transitions" in output
     assert (
-        "update=1 progress: rollout complete; running 1 optimizer steps "
-        "(1 epochs x 1 minibatches)"
+        "update=1 progress: rollout complete; running 1 optimizer steps (1 epochs x 1 minibatches)"
     ) in output
     assert "update=1 steps=4" in output
     serialized_config = json.loads((run_directory / "run-config.json").read_text())
@@ -380,9 +371,7 @@ def test_one_real_update_writes_config_and_complete_metrics(
     # The per-update rate excludes process setup such as starting Go, so for
     # the first update it must exceed the cumulative invocation-wide rate.
     assert timing["update_environment_steps"] == "4"
-    assert float(timing["update_steps_per_second"]) > float(
-        timing["end_to_end_steps_per_second"]
-    )
+    assert float(timing["update_steps_per_second"]) > float(timing["end_to_end_steps_per_second"])
     assert float(timing["checkpoint_seconds"]) > 0.0
     for phase in (
         "policy_seconds",
@@ -416,9 +405,10 @@ def test_one_real_update_writes_config_and_complete_metrics(
         "minibatch_shuffle",
     }
     manifest = json.loads((run_directory / "manifest.json").read_text())
-    assert manifest["checkpoints"][0]["sha256"] == (
-        run_directory / "checkpoints" / "update-000001.pt.sha256"
-    ).read_text().strip()
+    assert (
+        manifest["checkpoints"][0]["sha256"]
+        == (run_directory / "checkpoints" / "update-000001.pt.sha256").read_text().strip()
+    )
 
 
 def test_two_resumes_from_one_checkpoint_continue_deterministically(
@@ -456,9 +446,7 @@ def test_two_resumes_from_one_checkpoint_continue_deterministically(
         max_updates=1,
         clock=iter((10.0, 11.0)).__next__,
     )
-    original_checkpoint_path = (
-        original_run / "checkpoints" / "update-000001.pt"
-    )
+    original_checkpoint_path = original_run / "checkpoints" / "update-000001.pt"
     original_checkpoint = load_checkpoint(
         original_checkpoint_path,
         expected_config=config,
@@ -481,10 +469,7 @@ def test_two_resumes_from_one_checkpoint_continue_deterministically(
     ) -> object:
         # Capture the assignments supplied to the learner before collection,
         # then retain the exact sampled actions and outcome tensors afterward.
-        assigned = tuple(
-            (episode.env_id, episode.seed, episode.seat)
-            for episode in episodes
-        )
+        assigned = tuple((episode.env_id, episode.seed, episode.seat) for episode in episodes)
         collected = real_collect_rollout(
             environment,
             policy,
@@ -531,10 +516,10 @@ def test_two_resumes_from_one_checkpoint_continue_deterministically(
     # The first reset after resume starts at cursor 2 because the initial reset
     # consumed seeds 0 and 1. No abandoned assignment is replayed.
     assert traces[0]["assigned"] == traces[1]["assigned"]
-    assert tuple(
-        (environment_id, seed)
-        for environment_id, seed, _seat in traces[0]["assigned"]
-    ) == ((0, 2), (1, 3))
+    assert tuple((environment_id, seed) for environment_id, seed, _seat in traces[0]["assigned"]) == (
+        (0, 2),
+        (1, 3),
+    )
     for field in ("seeds", "seats", "launches", "targets", "rewards", "advantages"):
         assert torch.equal(traces[0][field], traces[1][field])
 
@@ -554,11 +539,7 @@ def test_two_resumes_from_one_checkpoint_continue_deterministically(
     assert final_checkpoints[0].environment_steps == 8
     assert final_checkpoints[0].completed_updates == 2
     assert final_checkpoints[0].seed_cursor == final_checkpoints[1].seed_cursor
-    assert (
-        resumed_runs[0] / "metrics.csv"
-    ).read_bytes() == (
-        resumed_runs[1] / "metrics.csv"
-    ).read_bytes()
+    assert (resumed_runs[0] / "metrics.csv").read_bytes() == (resumed_runs[1] / "metrics.csv").read_bytes()
 
     # Each audit names the exact source boundary and every live game discarded
     # there. The saved cursor remains the start of the replacement assignments.
@@ -577,9 +558,10 @@ def test_two_resumes_from_one_checkpoint_continue_deterministically(
         assert audit["environment_steps"] == 4
         assert audit["next_seed_cursor"] == original_checkpoint.seed_cursor == 2
         assert audit["abandoned_episodes"] == expected_abandoned
-        assert audit["checkpoint_sha256"] == (
-            destination / "checkpoints" / "update-000001.pt.sha256"
-        ).read_text().strip()
+        assert (
+            audit["checkpoint_sha256"]
+            == (destination / "checkpoints" / "update-000001.pt.sha256").read_text().strip()
+        )
         # The audit names the resumed engine and whether an unidentified
         # version was allowed through.
         assert isinstance(audit["engine"], str) and audit["engine"].strip()
@@ -606,9 +588,7 @@ def test_validation_after_resume_writes_a_revised_same_update_checkpoint(
     )
     run_directory = tmp_path / "same-update"
     (run_directory / "checkpoints").mkdir(parents=True)
-    (run_directory / "manifest.json").write_text(
-        json.dumps({"format": "run-manifest-v1", "checkpoints": []})
-    )
+    (run_directory / "manifest.json").write_text(json.dumps({"format": "run-manifest-v1", "checkpoints": []}))
     policy = torch.nn.Linear(1, 1)
     optimizer = torch.optim.AdamW(policy.parameters())
     action_generator = torch.Generator().manual_seed(1)
@@ -652,9 +632,7 @@ def test_validation_after_resume_writes_a_revised_same_update_checkpoint(
     assert revised_path != original_path
     assert revised_fingerprint != original_fingerprint
     assert load_checkpoint(original_path).validation_state == {"history": []}
-    assert load_checkpoint(revised_path).validation_state == {
-        "history": [gate_record]
-    }
+    assert load_checkpoint(revised_path).validation_state == {"history": [gate_record]}
     assert saved[1] == (revised_path, revised_fingerprint)
 
 
@@ -712,18 +690,14 @@ def test_resume_reconstructs_release_phase_and_uses_the_release_gate(
         archive_root=archive_root,
         validation_runner=passing_validation,
     )
-    pipeline_record = json.loads(
-        (run_directory / "pipeline-000000004.json").read_text()
-    )
+    pipeline_record = json.loads((run_directory / "pipeline-000000004.json").read_text())
     resumed = run_training(
         config,
         run_directory,
         command=env_command,
         max_updates=2,
         archive_root=archive_root,
-        resume_checkpoint=(
-            run_directory / "checkpoints" / pipeline_record["checkpoint"]
-        ),
+        resume_checkpoint=(run_directory / "checkpoints" / pipeline_record["checkpoint"]),
         validation_runner=passing_validation,
         allow_development_engine=_TEST_BINARY_ENGINE_MAY_BE_DIRTY,
     )
@@ -867,9 +841,7 @@ def test_resume_rejects_metrics_ahead_of_the_checkpoint(
             run_directory,
             command=env_command,
             max_updates=2,
-            resume_checkpoint=(
-                run_directory / "checkpoints" / "update-000001.pt"
-            ),
+            resume_checkpoint=(run_directory / "checkpoints" / "update-000001.pt"),
         )
 
 
@@ -909,9 +881,7 @@ def test_resume_at_review_boundary_requires_a_reason(
             run_directory,
             command=env_command,
             max_updates=2,
-            resume_checkpoint=(
-                run_directory / "checkpoints" / "update-000001.pt"
-            ),
+            resume_checkpoint=(run_directory / "checkpoints" / "update-000001.pt"),
         )
 
 
@@ -946,16 +916,22 @@ def test_budget_and_review_decisions_happen_only_at_complete_update_boundaries()
 
     assert can_collect_full_rollout(40, 10, 50)
     assert not can_collect_full_rollout(41, 10, 50)
-    assert initial_stage_decision(
-        config,
-        config.review_steps,
-        review_reason=None,
-    ) == "review required"
-    assert initial_stage_decision(
-        config,
-        config.review_steps,
-        review_reason="win rate is still rising",
-    ) is None
+    assert (
+        initial_stage_decision(
+            config,
+            config.review_steps,
+            review_reason=None,
+        )
+        == "review required"
+    )
+    assert (
+        initial_stage_decision(
+            config,
+            config.review_steps,
+            review_reason="win rate is still rising",
+        )
+        is None
+    )
 
 
 def test_pipeline_pass_continues_to_release_readiness_and_stops_on_success(
@@ -1026,12 +1002,8 @@ def test_pipeline_pass_continues_to_release_readiness_and_stops_on_success(
     assert calls[1]["seeds"].start == config.validation_seeds.start
     assert calls[1]["seeds"].end == config.validation_seeds.start + 500
     assert calls[1]["opponent"] == config.training_opponent
-    pipeline_evidence = json.loads(
-        (result.run_directory / "pipeline-000000004.json").read_text()
-    )
-    release_evidence = json.loads(
-        (result.run_directory / "release-000000008.json").read_text()
-    )
+    pipeline_evidence = json.loads((result.run_directory / "pipeline-000000004.json").read_text())
+    release_evidence = json.loads((result.run_directory / "release-000000008.json").read_text())
     assert pipeline_evidence["gate"] == "pipeline"
     assert pipeline_evidence["passed"] is True
     assert pipeline_evidence["wins"] == 2
@@ -1040,9 +1012,7 @@ def test_pipeline_pass_continues_to_release_readiness_and_stops_on_success(
     assert release_evidence["wins"] == 1_000
     assert release_evidence["confidence_interval"]["lower_bound"] > 0.85
     assert release_evidence["confidence_interval"]["nominal"] is True
-    assert release_evidence["confidence_interval"]["assumption"] == (
-        NOMINAL_INTERVAL_ASSUMPTION
-    )
+    assert release_evidence["confidence_interval"]["assumption"] == (NOMINAL_INTERVAL_ASSUMPTION)
     assert release_evidence["requirements"] == {
         "validation_seeds": 500,
         "expected_games": 1_000,
@@ -1055,13 +1025,9 @@ def test_pipeline_pass_continues_to_release_readiness_and_stops_on_success(
     archive_reference = release_evidence["archive"]
     archive_directory = archive_root / archive_reference["identifier"]
     archive_manifest = json.loads((archive_directory / "archive.json").read_text())
-    archived_validation = json.loads(
-        (archive_directory / "release-validation.json").read_text()
-    )
+    archived_validation = json.loads((archive_directory / "release-validation.json").read_text())
     archived_checkpoint = archive_directory / archive_manifest["checkpoint"]
-    source_checkpoint = (
-        result.run_directory / "checkpoints" / release_evidence["checkpoint"]
-    )
+    source_checkpoint = result.run_directory / "checkpoints" / release_evidence["checkpoint"]
 
     # The archive contains independent checkpoint bytes and every adjacent file
     # needed to verify their origin. Nothing here points back to a required file
@@ -1079,9 +1045,7 @@ def test_pipeline_pass_continues_to_release_readiness_and_stops_on_success(
     assert sha256_file(archived_checkpoint) == archive_reference["checkpoint_sha256"]
     assert load_checkpoint(archived_checkpoint, expected_config=config).completed_updates == 2
     assert archive_manifest["identifier"] == archive_reference["identifier"]
-    assert archive_manifest["checkpoint_sha256"] == release_evidence[
-        "checkpoint_sha256"
-    ]
+    assert archive_manifest["checkpoint_sha256"] == release_evidence["checkpoint_sha256"]
     assert archived_validation["archive"] == archive_reference
     assert archived_validation["passed"] is True
     assert json.loads((archive_directory / "run-config.json").read_text()) == (
@@ -1201,12 +1165,8 @@ def test_release_readiness_ceiling_records_failure_without_spending_a_pool(
         config.pipeline_opponent,
         config.training_opponent,
     ]
-    release_evidence = json.loads(
-        (result.run_directory / "release-000000012.json").read_text()
-    )
-    failure = json.loads(
-        (result.run_directory / "release-readiness-failed.json").read_text()
-    )
+    release_evidence = json.loads((result.run_directory / "release-000000012.json").read_text())
+    failure = json.loads((result.run_directory / "release-readiness-failed.json").read_text())
     assert release_evidence["passed"] is False
     assert release_evidence["wins"] == 0
     assert failure["environment_steps"] == 12
@@ -1266,9 +1226,7 @@ def test_resumed_ceiling_failure_references_the_existing_release_record(
         command=env_command,
         validation_runner=controlled_validation,
     )
-    release_record = json.loads(
-        (run_directory / "release-000000016.json").read_text()
-    )
+    release_record = json.loads((run_directory / "release-000000016.json").read_text())
     checkpoint_path = run_directory / "checkpoints" / release_record["checkpoint"]
 
     resumed = run_training(
@@ -1279,9 +1237,7 @@ def test_resumed_ceiling_failure_references_the_existing_release_record(
         validation_runner=controlled_validation,
         allow_development_engine=_TEST_BINARY_ENGINE_MAY_BE_DIRTY,
     )
-    failure = json.loads(
-        (run_directory / "release-readiness-failed.json").read_text()
-    )
+    failure = json.loads((run_directory / "release-readiness-failed.json").read_text())
 
     assert first.environment_steps == resumed.environment_steps == 18
     assert calls == 2
@@ -1348,12 +1304,8 @@ def test_stage_exit_validates_weights_trained_after_the_last_periodic_gate(
     assert result.reason == "initial pipeline gate failed"
     assert calls == 2
 
-    periodic = json.loads(
-        (result.run_directory / "pipeline-000000008.json").read_text()
-    )
-    final = json.loads(
-        (result.run_directory / "pipeline-000000012.json").read_text()
-    )
+    periodic = json.loads((result.run_directory / "pipeline-000000008.json").read_text())
+    final = json.loads((result.run_directory / "pipeline-000000012.json").read_text())
     assert periodic["training_environment_steps"] == 8
     assert final["training_environment_steps"] == 12
     assert final["validation_boundary"] == 12
@@ -1365,9 +1317,7 @@ def test_stage_exit_validates_weights_trained_after_the_last_periodic_gate(
         expected_config=config,
     )
     assert len(checkpoint.validation_state["history"]) == 2
-    assert checkpoint.validation_state["history"][-1][
-        "training_environment_steps"
-    ] == 12
+    assert checkpoint.validation_state["history"][-1]["training_environment_steps"] == 12
 
     # The 15-step ceiling is not divisible by the four-transition batch. The
     # timing row for update 3 must still contain the final validation and its
@@ -1495,9 +1445,7 @@ def test_resume_refuses_an_overdue_validation_boundary_before_starting(
     run_directory = tmp_path / "overdue"
     (run_directory / "checkpoints").mkdir(parents=True)
     (run_directory / "run-config.json").write_text(json.dumps(config.to_dict()))
-    (run_directory / "manifest.json").write_text(
-        json.dumps({"format": "run-manifest-v1", "checkpoints": []})
-    )
+    (run_directory / "manifest.json").write_text(json.dumps({"format": "run-manifest-v1", "checkpoints": []}))
     policy = OrbitPolicy()
     checkpoint_path, _fingerprint = training._save_training_checkpoint(
         run_directory,
@@ -1518,9 +1466,7 @@ def test_resume_refuses_an_overdue_validation_boundary_before_starting(
         {},
         purpose="stopped",
     )
-    before = {
-        path: path.read_bytes() for path in sorted(run_directory.rglob("*")) if path.is_file()
-    }
+    before = {path: path.read_bytes() for path in sorted(run_directory.rglob("*")) if path.is_file()}
 
     def forbidden_validation(*_args: object, **_kwargs: object) -> EvaluationResult:
         pytest.fail("validation started")
@@ -1534,9 +1480,7 @@ def test_resume_refuses_an_overdue_validation_boundary_before_starting(
             validation_runner=forbidden_validation,
         )
 
-    after = {
-        path: path.read_bytes() for path in sorted(run_directory.rglob("*")) if path.is_file()
-    }
+    after = {path: path.read_bytes() for path in sorted(run_directory.rglob("*")) if path.is_file()}
     assert after == before
 
 
@@ -1562,10 +1506,7 @@ def test_pipeline_validation_checks_the_full_go_metadata_contract() -> None:
         metadata.pop("schedule")
         metadata.update(engine="test-engine", dimensions=OBSERVATION_DIMENSIONS, evaluation=_EVALUATION)
         return EvaluationResult(
-            tuple(
-                EvaluationOutcome(seeds.start, seat, 1.0, 10, END_GAME_FINISHED, 1)
-                for seat in (0, 1)
-            ),
+            tuple(EvaluationOutcome(seeds.start, seat, 1.0, 10, END_GAME_FINISHED, 1) for seat in (0, 1)),
             metadata,
             rejected_actions=0,
         )
@@ -1606,10 +1547,7 @@ def test_release_validation_uses_the_training_player_count() -> None:
         metadata = dict(kwargs["expected_metadata"])
         metadata.update(engine="test-engine", dimensions=OBSERVATION_DIMENSIONS, evaluation=_EVALUATION)
         return EvaluationResult(
-            tuple(
-                EvaluationOutcome(seeds.start, seat, 1.0, 10, END_GAME_FINISHED, 1)
-                for seat in (0, 1)
-            ),
+            tuple(EvaluationOutcome(seeds.start, seat, 1.0, 10, END_GAME_FINISHED, 1) for seat in (0, 1)),
             metadata,
             rejected_actions=0,
             timings=timings,
@@ -1644,9 +1582,7 @@ def test_release_validation_uses_the_training_player_count() -> None:
         {
             "players": 4,
             "generator_version": "generator-v2-4p",
-            "training_opponent": (
-                f"{HEURISTIC_V2_OPPONENT}|{RANDOM_V1_OPPONENT}|{RANDOM_V1_OPPONENT}"
-            ),
+            "training_opponent": (f"{HEURISTIC_V2_OPPONENT}|{RANDOM_V1_OPPONENT}|{RANDOM_V1_OPPONENT}"),
         },
     ],
     ids=["random-v1", "mixed lineup"],
@@ -1849,8 +1785,7 @@ def test_a_new_run_refused_by_go_says_to_remove_its_directory(
 
     assert run_directory.exists()
     assert any(
-        str(run_directory) in note and "remove that directory" in note
-        for note in raised.value.__notes__
+        str(run_directory) in note and "remove that directory" in note for note in raised.value.__notes__
     )
 
 
@@ -1910,17 +1845,13 @@ def test_command_derives_run_directory_from_resume_checkpoint(
 
     monkeypatch.setattr(training, "run_training", fake_run)
 
-    assert training.main(
-        ["--config", str(CONFIG), "--resume", str(checkpoint)]
-    ) == 0
+    assert training.main(["--config", str(CONFIG), "--resume", str(checkpoint)]) == 0
     assert captured["destination"] == checkpoint.parent.parent
     assert captured["kwargs"]["resume_checkpoint"] == checkpoint
     # Unidentified engine versions are refused unless the option is given.
     assert captured["kwargs"]["allow_development_engine"] is False
 
-    assert training.main(
-        ["--config", str(CONFIG), "--resume", str(checkpoint), "--allow-development"]
-    ) == 0
+    assert training.main(["--config", str(CONFIG), "--resume", str(checkpoint), "--allow-development"]) == 0
     assert captured["kwargs"]["allow_development_engine"] is True
 
 
@@ -1929,9 +1860,7 @@ def test_command_refuses_allow_development_without_resume(
 ) -> None:
     """--allow-development only changes a resume, so it is refused on its own."""
 
-    monkeypatch.setattr(
-        training, "run_training", lambda *_args, **_kwargs: pytest.fail("training started")
-    )
+    monkeypatch.setattr(training, "run_training", lambda *_args, **_kwargs: pytest.fail("training started"))
 
     with pytest.raises(SystemExit):
         training.main(["--config", str(CONFIG), "--allow-development"])
@@ -1963,9 +1892,7 @@ def test_init_from_starts_a_new_run_from_another_runs_weights(
     manifest names the parent by SHA-256 and training opponent.
     """
 
-    parent_config = _test_config(
-        **_INIT_FROM_LAYOUT, training_opponent=RANDOM_V1_OPPONENT, learner_seed=11
-    )
+    parent_config = _test_config(**_INIT_FROM_LAYOUT, training_opponent=RANDOM_V1_OPPONENT, learner_seed=11)
     parent_run = tmp_path / "parent"
     run_training(parent_config, parent_run, command=env_command, max_updates=1)
     parent_checkpoint = parent_run / "checkpoints" / "update-000001.pt"
@@ -1983,9 +1910,7 @@ def test_init_from_starts_a_new_run_from_another_runs_weights(
 
     monkeypatch.setattr(training, "collect_rollout", recording_collect)
 
-    child_config = _test_config(
-        **_INIT_FROM_LAYOUT, training_opponent=HEURISTIC_V2_OPPONENT, learner_seed=12
-    )
+    child_config = _test_config(**_INIT_FROM_LAYOUT, training_opponent=HEURISTIC_V2_OPPONENT, learner_seed=12)
     child_run = tmp_path / "child"
     result = run_training(
         child_config,
@@ -2026,15 +1951,16 @@ def test_init_from_refuses_a_resume_and_a_checkpoint_that_fails_its_hash(
     """
 
     checkpoint = tmp_path / "parent" / "checkpoints" / "update-000001.pt"
-    monkeypatch.setattr(
-        training, "run_training", lambda *_args, **_kwargs: pytest.fail("training started")
-    )
+    monkeypatch.setattr(training, "run_training", lambda *_args, **_kwargs: pytest.fail("training started"))
     with pytest.raises(SystemExit):
         training.main(
             [
-                "--config", str(CONFIG),
-                "--init-from", str(checkpoint),
-                "--resume", str(checkpoint),
+                "--config",
+                str(CONFIG),
+                "--init-from",
+                str(checkpoint),
+                "--resume",
+                str(checkpoint),
             ]
         )
 
@@ -2073,8 +1999,13 @@ _REAL_ENGINE = "v0.1.0+0123456789abcdef0123456789abcdef01234567"
         (_REAL_ENGINE, "untagged+fedcba", True, "does not match checkpoint metadata"),
     ],
     ids=[
-        "both development", "current development", "dirty", "development allowed",
-        "dirty allowed", "real versions match", "allowed but different",
+        "both development",
+        "current development",
+        "dirty",
+        "development allowed",
+        "dirty allowed",
+        "real versions match",
+        "allowed but different",
     ],
 )
 def test_resume_refuses_engine_versions_that_do_not_name_exact_code(
@@ -2091,9 +2022,7 @@ def test_resume_refuses_engine_versions_that_do_not_name_exact_code(
         return {"engine": engine, "cursor": 7}
 
     def resume() -> None:
-        training._validate_resumed_environment(
-            metadata(saved), metadata(current), 7, allow_development=allow
-        )
+        training._validate_resumed_environment(metadata(saved), metadata(current), 7, allow_development=allow)
 
     if message is None:
         resume()
@@ -2144,9 +2073,7 @@ def test_mixed_lineup_trains_with_real_go_and_the_pipeline_gate_plays_random_v1(
     )
 
     assert result.completed_updates == 1
-    checkpoint = load_checkpoint(
-        run_directory / "checkpoints" / "update-000001.pt", expected_config=config
-    )
+    checkpoint = load_checkpoint(run_directory / "checkpoints" / "update-000001.pt", expected_config=config)
     assert checkpoint.environment_metadata["opponent"] == lineup
     assert len(gate_calls) == 1
     requested, gate_result = gate_calls[0]
