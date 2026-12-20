@@ -13,6 +13,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--split", choices=("train", "validation"), default="train")
     parser.add_argument("--token-budget", type=int, required=True)
     parser.add_argument("--seed", type=int, required=True)
+    # How many shuffled examples are sorted and batched together.
+    parser.add_argument("--window", type=int, required=True)
     args = parser.parse_args(argv)
 
     try:
@@ -23,7 +25,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         # Later epochs shuffle in a different order, but they hold the same
         # examples, so their totals come out about the same. Building them
         # would only repeat the work.
-        batches = epoch_batches(examples, args.token_budget, tokenizer.pad_token_id, args.seed, epoch=0)
+        batches = epoch_batches(
+            examples, args.token_budget, tokenizer.pad_token_id, args.seed, epoch=0, window=args.window
+        )
     except SplitRefused as error:
         print(error, file=sys.stderr)
         return 1
@@ -31,7 +35,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     real = sum(b.real_tokens for b in batches)
     padding = sum(b.padding_tokens for b in batches)
     print(
-        f"{len(examples):,} examples in {len(batches):,} batches; "
+        f"window {args.window:,}: {len(examples):,} examples in {len(batches):,} batches; "
         f"{real:,} real tokens, {padding / (real + padding):.1%} padding"
     )
     print(

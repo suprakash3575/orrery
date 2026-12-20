@@ -177,14 +177,38 @@ def fill_batches(examples: list[Example], token_budget: int, pad_id: int) -> lis
     return batches
 
 
+def window_batches(order: list[Example], window: int, token_budget: int, pad_id: int) -> list[Batch]:
+    """Sort and batch each window of `order` on its own.
+
+    A window is a slice of the shuffled examples. Examples in different
+    windows never share a batch, so each epoch's shuffle gives them new
+    batch partners.
+
+    Example: A to H are 400 to 470 tokens, the order is C G A F H B E D,
+    the window is 4 and the budget is 1,000:
+        window C G A F sorts to A C F G: batches AC, FG
+        window H B E D sorts to B D E H: batches BD, EH
+    A and B are in different windows, so they can't share a batch.
+    """
+    # A window below 1 makes no sense. A negative one would also fail
+    # silently: range() would give no windows, so no batches at all.
+    if window < 1:
+        raise ValueError(f"window must be at least 1, not {window}")
+    batches = []
+    # order[0:4], then order[4:8], and so on. The last window may be shorter.
+    for start in range(0, len(order), window):
+        batches += fill_batches(order[start : start + window], token_budget, pad_id)
+    return batches
+
+
 def epoch_batches(
-    examples: list[Example], token_budget: int, pad_id: int, seed: int, epoch: int
+    examples: list[Example], token_budget: int, pad_id: int, seed: int, epoch: int, window: int
 ) -> list[Batch]:
     """The batches for one epoch, in training order."""
     # A generator of its own: other code calling random can't move it along.
     rng = random.Random(seed + epoch)
     order = list(examples)
-    rng.shuffle(order)  # decides which equal-length examples share a batch
-    batches = fill_batches(order, token_budget, pad_id)
+    rng.shuffle(order)  # a new order each epoch, so new windows
+    batches = window_batches(order, window, token_budget, pad_id)
     rng.shuffle(batches)  # long and short batches mix through the epoch
     return batches

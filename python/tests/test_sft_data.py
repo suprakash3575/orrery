@@ -18,6 +18,7 @@ from orrery.llm.data import (
     load_examples,
     make_batch,
     read_checked_split,
+    window_batches,
 )
 from orrery.llm.sequence import SEPARATOR
 
@@ -110,19 +111,34 @@ def test_batches_stay_under_token_budget():
 
 def test_same_seed_gives_same_batches():
     # Eighteen lengths and a small budget, so an epoch has several batches
-    # whose order the shuffle decides.
+    # whose order the shuffle decides. A window of 6 gives 3 windows.
     examples = [example(n) for n in range(3, 21)]
 
     # Reseed the global generator differently before each call: epoch_batches
     # must use its own, so the global one can't change the order.
     random.seed(1)
-    first = epoch_batches(examples, token_budget=24, pad_id=PAD_ID, seed=7, epoch=0)
+    first = epoch_batches(examples, token_budget=24, pad_id=PAD_ID, seed=7, epoch=0, window=6)
     random.seed(2)
-    again = epoch_batches(examples, token_budget=24, pad_id=PAD_ID, seed=7, epoch=0)
-    next_epoch = epoch_batches(examples, token_budget=24, pad_id=PAD_ID, seed=7, epoch=1)
+    again = epoch_batches(examples, token_budget=24, pad_id=PAD_ID, seed=7, epoch=0, window=6)
+    next_epoch = epoch_batches(examples, token_budget=24, pad_id=PAD_ID, seed=7, epoch=1, window=6)
 
     assert first == again
     assert first != next_epoch
+
+
+def test_windows_keep_examples_apart():
+    # The plan's example: A to H are 400 to 470 tokens, shuffled to C G A F | H B E D.
+    a, b, c, d, e, f, g, h = (example(n) for n in (400, 410, 420, 430, 440, 450, 460, 470))
+
+    batches = window_batches([c, g, a, f, h, b, e, d], window=4, token_budget=1000, pad_id=PAD_ID)
+
+    # Window 1 gives AC and FG; window 2 gives BD and EH. A and B never share a batch.
+    assert [[sum(row) for row in batch.attention_mask] for batch in batches] == [
+        [400, 420],
+        [450, 460],
+        [410, 430],
+        [440, 470],
+    ]
 
 
 def test_real_tokens_exclude_padding():
