@@ -97,10 +97,21 @@ def read_checked_split(report_path: Path, expected: str) -> CheckedSplit:
         # the file and reading it again later would leave a moment where it
         # could change in between.
         data = (directory / "examples.jsonl").read_bytes()
-        if hashlib.sha256(data).hexdigest() != check["examples_sha256"]:
+        sha256 = hashlib.sha256(data).hexdigest()
+        if sha256 != check["examples_sha256"]:
             raise SplitRefused(
                 f"{directory}/examples.jsonl: SHA-256 differs from its "
                 "check-report.json; run make sft-check again"
+            )
+        # The run's own check report isn't enough: a run directory swapped for
+        # another checked run, examples and check report together, still
+        # agrees with itself. The split report recorded which examples it
+        # accepted, so the file must also match that. A report written before
+        # the split check recorded this value has none, and is refused too.
+        if sha256 != entry.get("examples_sha256"):
+            raise SplitRefused(
+                f"{directory}/examples.jsonl: SHA-256 is not the one {report_path.name} "
+                "recorded for this run; run make sft-check again"
             )
         runs.append(CheckedRun(entry["name"], directory, data))
     return CheckedSplit(report["split"], tuple(runs))

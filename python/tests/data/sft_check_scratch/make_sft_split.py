@@ -8,12 +8,13 @@ Run from python/, then from the repository root:
     PYTHONPATH=. uv run python tests/data/sft_check_scratch/make_sft_split.py <root>
     make sft-check SPLIT=train RUNS="<root>/train/*" SFT_OUT=<root>/reports/train
 
-It writes <root>/train/<lineup>/ for each lineup, deleting <root> first.
+It writes <root>/train/<lineup>/ for each lineup. <root> must be new or
+empty: the script never deletes anything, so a mistyped path such as
+runs/o2 can't erase real data.
 """
 
 import hashlib
 import json
-import shutil
 import sys
 from pathlib import Path
 
@@ -21,7 +22,11 @@ from scripts.check_sft_dataset import BOARD_FORMAT
 from scripts.check_sft_split import GAME_MIX
 
 root = Path(sys.argv[1])
-shutil.rmtree(root, ignore_errors=True)
+# Refuse anything already holding files, rather than clearing it. Example:
+# runs/o2 holds the real train and validation runs and their reports, and
+# clearing it to write six sample runs would lose them all.
+if root.exists() and (not root.is_dir() or any(root.iterdir())):
+    sys.exit(f"{root} is not a new or empty directory; give one, so nothing in it is lost")
 
 for index, lineup in enumerate(GAME_MIX):
     run = root / "train" / lineup.name.replace("|", "-")

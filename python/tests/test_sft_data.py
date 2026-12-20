@@ -40,6 +40,21 @@ def edit_json(path: Path, **changes: object) -> None:
     write_json(path, value)
 
 
+def write_checked_run(run_dir: Path, split: str, move: str) -> str:
+    """Write one example and the check-report.json a passing dataset check leaves.
+
+    The example is the board "ab" and the given move. Returns the SHA-256 of
+    examples.jsonl, as the check report records it.
+    """
+
+    line = json.dumps({"seed": 12, "seat": 2, "turn": 37, "board": "ab", "move": move})
+    data = (line + "\n").encode("utf-8")
+    (run_dir / "examples.jsonl").write_bytes(data)
+    sha256 = hashlib.sha256(data).hexdigest()
+    write_json(run_dir / "check-report.json", {"passed": True, "split": split, "examples_sha256": sha256})
+    return sha256
+
+
 def write_passing_split(root: Path) -> Path:
     """Write one run and the reports a passing check leaves, as make sft-check would.
 
@@ -49,17 +64,15 @@ def write_passing_split(root: Path) -> Path:
 
     run_dir = root / "run"
     run_dir.mkdir()
-    line = json.dumps({"seed": 12, "seat": 2, "turn": 37, "board": "ab", "move": "hold"})
-    data = (line + "\n").encode("utf-8")
-    (run_dir / "examples.jsonl").write_bytes(data)
-    write_json(
-        run_dir / "check-report.json",
-        {"passed": True, "split": "train", "examples_sha256": hashlib.sha256(data).hexdigest()},
-    )
+    sha256 = write_checked_run(run_dir, "train", "hold")
     report_path = root / "split-report.json"
     write_json(
         report_path,
-        {"passed": True, "split": "train", "runs": [{"name": "v2", "directory": str(run_dir)}]},
+        {
+            "passed": True,
+            "split": "train",
+            "runs": [{"name": "v2", "directory": str(run_dir), "examples_sha256": sha256}],
+        },
     )
     return report_path
 
@@ -174,6 +187,13 @@ def mark_split_validation(report_path: Path) -> None:
     edit_json(report_path, split="validation")
 
 
+def replace_run(report_path: Path) -> None:
+    # Swap the run for another checked run, examples and check report together,
+    # as if a validation run were copied over it. The run agrees with its own
+    # check report, but not with what the split report recorded.
+    write_checked_run(report_path.parent / "run", "validation", "3>7 11")
+
+
 @pytest.mark.parametrize(
     ("break_split", "message"),
     [
@@ -181,6 +201,7 @@ def mark_split_validation(report_path: Path) -> None:
         pytest.param(fail_check_report, "the dataset check did not pass", id="run-failed"),
         pytest.param(change_examples_file, "SHA-256 differs", id="file-changed"),
         pytest.param(mark_split_validation, "is the validation split, not train", id="wrong-split"),
+        pytest.param(replace_run, "is not the one split-report.json recorded", id="run-replaced"),
     ],
 )
 def test_refuses_failed_or_changed_split(tmp_path, break_split: Callable[[Path], None], message: str):

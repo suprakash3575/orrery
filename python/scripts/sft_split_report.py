@@ -80,6 +80,13 @@ class LineupRun:
     # directory is the run directory as given on the command line, such as
     # "runs/o2/train/v2-r-r". Text, not a Path, so it can be written to JSON.
     directory: str
+    # examples_sha256 is the hex SHA-256 of the examples.jsonl this check
+    # accepted for the lineup: its manifest's examples_sha256, which the check
+    # compared with the file and with the run's check-report.json. The trainer
+    # compares the file with this value, so a run directory swapped for
+    # another checked run after this report was written is refused. None
+    # when the manifest has no such value; the split has then failed.
+    examples_sha256: str | None
 
 
 @dataclass(frozen=True)

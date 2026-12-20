@@ -722,6 +722,20 @@ def work_out_shares(
     return shares
 
 
+def recorded_examples_sha256(run: RunDirectory) -> str | None:
+    """The examples.jsonl SHA-256 to record for this run in the split report.
+
+    It is the manifest's examples_sha256. When the split passes, check_reports
+    has confirmed that the file on disk and the run's check-report.json both
+    have this same value, so it names exactly the examples that were checked.
+    A manifest without a text value gives None; read_runs has then reported
+    the manifest as a failure, so the split doesn't pass.
+    """
+
+    value = run.inputs.manifest.get("examples_sha256")
+    return value if isinstance(value, str) else None
+
+
 def build_split_report(
     split: str,
     runs_by_lineup: dict[str, RunDirectory],
@@ -731,9 +745,10 @@ def build_split_report(
     """Gather what the split check found into one SplitReport.
 
     The report module takes plain values only, so this is where the runs are
-    turned into (lineup name, directory as text) pairs. Example: the run
-    matched to v2|random|random becomes
-        LineupRun(name="v2|random|random", directory="runs/o2/train/v2-r-r")
+    turned into (lineup name, directory as text, examples SHA-256) records.
+    Example: the run matched to v2|random|random becomes
+        LineupRun(name="v2|random|random", directory="runs/o2/train/v2-r-r",
+                  examples_sha256="3f2a...")
 
     The split passes only if no check recorded a failure. The share table
     never fails it: shares only report.
@@ -750,7 +765,10 @@ def build_split_report(
         token_limit=TOKEN_LIMIT,
         # runs_by_lineup is already in game-mix order (check_lineups builds
         # it that way), so the report lists the runs in that order too.
-        runs=[LineupRun(name=name, directory=str(run.path)) for name, run in runs_by_lineup.items()],
+        runs=[
+            LineupRun(name=name, directory=str(run.path), examples_sha256=recorded_examples_sha256(run))
+            for name, run in runs_by_lineup.items()
+        ],
         # The split's totals are the rows added up: 800 + 1,040 + ... in the
         # work_out_shares example. None when there are no rows to add.
         split_examples=None if shares is None else sum(row.examples for row in shares),
