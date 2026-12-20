@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any
 
 from .tokenizer import TOKENIZER_REPO, TOKENIZER_REVISION
 
@@ -33,16 +33,16 @@ class ModelPin:
 
     # label is how run configs name the model, e.g. "1.7b". Models refuses
     # two pins with the same label.
-    label: Optional[str]
+    label: str
     # repo is the model's repository on the Hugging Face Hub.
-    repo: Optional[str]
+    repo: str
     # revision is one exact commit of that repository: the full 40-character
     # commit ID, never a branch name such as "main", which can move to a new
     # upload at any time.
-    revision: Optional[str]
+    revision: str
 
 
-def _index_by_label(pins: Iterable[ModelPin]) -> dict[Optional[str], ModelPin]:
+def _index_by_label(pins: Iterable[ModelPin]) -> dict[str, ModelPin]:
     """Map each pin's label to the pin, refusing a label used twice.
 
     A second pin with the same label would silently replace the first, and a
@@ -50,7 +50,7 @@ def _index_by_label(pins: Iterable[ModelPin]) -> dict[Optional[str], ModelPin]:
     meant. The dict keeps the pins in the order given, so listing them always
     gives the same order, and so the same output.
     """
-    by_label: dict[Optional[str], ModelPin] = {}
+    by_label: dict[str, ModelPin] = {}
     for pin in pins:
         if pin.label in by_label:
             raise ValueError(f"two model pins share the label {pin.label!r}")
@@ -100,7 +100,7 @@ class Models:
         return tuple(cls._BY_LABEL.values())
 
     @classmethod
-    def tokenizer_comparisons(cls) -> tuple[tuple[Optional[str], Optional[str]], ...]:
+    def tokenizer_comparisons(cls) -> tuple[tuple[str, str], ...]:
         """Return (repo, revision) for every model besides the dataset's tokenizer.
 
         These are the tokenizers compare_tokenizers.py compares with the one

@@ -95,7 +95,9 @@ def test_a_small_file_expands_into_one_job_per_combination() -> None:
     with pytest.raises(PlanError, match="progress_min_extra_wins must be at least 1, got 0"):
         parse_plan(SMALL.replace("progress_min_extra_wins = 1", "progress_min_extra_wins = 0"))
     with pytest.raises(PlanError, match="progress_min_runs must be at least 1, got 0"):
-        parse_plan(SMALL.replace("progress_min_extra_wins = 1", "progress_min_extra_wins = 1\nprogress_min_runs = 0"))
+        parse_plan(
+            SMALL.replace("progress_min_extra_wins = 1", "progress_min_extra_wins = 1\nprogress_min_runs = 0")
+        )
 
 
 def test_preflight_refuses_a_missing_checkpoint_and_a_non_canonical_spec() -> None:
@@ -188,7 +190,9 @@ v2 = "{V2}"
     # Only the inputs change in this test, so the code part is held fixed,
     # and no job really runs: each one just succeeds.
     monkeypatch.setattr(run_experiments, "fingerprint_code", lambda: {"source_sha256": "same"})
-    monkeypatch.setattr(run_experiments, "check_plan_and_build_tools", lambda plan, jobs, bin_dir: ([], Path("opponentcheck")))
+    monkeypatch.setattr(
+        run_experiments, "check_plan_and_build_tools", lambda plan, jobs, bin_dir: ([], Path("opponentcheck"))
+    )
     monkeypatch.setattr(Runner, "_run_job_commands", lambda self, job, folder, log: None)
     assert run_experiments.run_session(experiment, out, only="probe") == 0
     session_before = (out / "session.json").read_text()

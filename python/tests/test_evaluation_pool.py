@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
 
@@ -22,7 +22,6 @@ from orrery.evaluation_pool import (
     read_evaluation_pool_manifest,
     run_with_claimed_evaluation_pool,
 )
-
 
 CHECKPOINT_SHA256 = "a" * 64
 SECOND_CHECKPOINT_SHA256 = "b" * 64
@@ -52,17 +51,12 @@ def test_first_claim_lazily_creates_the_versioned_pool_manifest(
     manifest = read_evaluation_pool_manifest(path, config)
 
     assert manifest["format"] == "evaluation-pool-manifest-v1"
-    assert [pool["name"] for pool in manifest["pools"]] == list(
-        config.evaluation_pool_names
-    )
+    assert [pool["name"] for pool in manifest["pools"]] == list(config.evaluation_pool_names)
     assert [pool["seed_range"] for pool in manifest["pools"]] == [
-        {"start": seeds.start, "end": seeds.end}
-        for seeds in config.evaluation_seeds
+        {"start": seeds.start, "end": seeds.end} for seeds in config.evaluation_seeds
     ]
     assert manifest["pools"][0]["status"] == POOL_SPENT_INCOMPLETE
-    assert all(
-        pool["status"] == POOL_AVAILABLE for pool in manifest["pools"][1:]
-    )
+    assert all(pool["status"] == POOL_AVAILABLE for pool in manifest["pools"][1:])
 
 
 def test_claim_requires_explicit_valid_selection_before_creating_manifest(

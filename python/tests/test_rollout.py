@@ -8,9 +8,9 @@ from dataclasses import replace
 import numpy as np
 import pytest
 import torch
+from conftest import OPPONENT
 from torch import nn
 
-from conftest import OPPONENT
 from orrery.env_client import (
     BODY_FEATURES,
     BODY_SLOTS,
@@ -43,8 +43,8 @@ from orrery.rollout import (
     _transfer_collection_payload,
     _validate_episode_identity,
     calculate_bootstrap_values,
-    collect_transition,
     collect_rollout,
+    collect_transition,
 )
 
 
@@ -279,10 +279,7 @@ def test_collect_rollout_preserves_boundaries_order_and_selective_resets() -> No
     assert rollout.time_steps == 3
     assert rollout.environment_count == 2
     assert rollout.transition_count == 6
-    assert [
-        indices.tolist()
-        for indices in rollout.collection_groups()
-    ] == [[0, 1], [2, 3], [4, 5]]
+    assert [indices.tolist() for indices in rollout.collection_groups()] == [[0, 1], [2, 3], [4, 5]]
     assert rollout.environment_ids == (0, 1)
     assert environment.reset_calls == [(1,), (0,)]
     assert [episode.env_id for episode in collected.next_episodes] == [0, 1]
@@ -416,9 +413,7 @@ class _EliminationEnvironment:
         requested = tuple(ids)
         self.reset_calls.append(requested)
         assert requested == (0,)
-        episode = Episode(
-            env_id=0, seed=101, seat=3, explicit=False, observation=_observation(30.0)
-        )
+        episode = Episode(env_id=0, seed=101, seat=3, explicit=False, observation=_observation(30.0))
         self.active[0] = episode
         return [episode]
 
@@ -514,11 +509,9 @@ def test_profiling_does_not_change_seeded_rollout_tensors() -> None:
     assert ordinary.batch.time_steps == profiled.batch.time_steps
     assert ordinary.batch.replay_metadata == profiled.batch.replay_metadata
     assert [
-        (episode.env_id, episode.seed, episode.seat, episode.explicit)
-        for episode in ordinary.next_episodes
+        (episode.env_id, episode.seed, episode.seat, episode.explicit) for episode in ordinary.next_episodes
     ] == [
-        (episode.env_id, episode.seed, episode.seat, episode.explicit)
-        for episode in profiled.next_episodes
+        (episode.env_id, episode.seed, episode.seat, episode.explicit) for episode in profiled.next_episodes
     ]
 
     # A non-empty snapshot also proves the profiled call crossed the intended
@@ -582,9 +575,7 @@ def test_collect_rollout_reuses_returned_observation_tensors(
         # Record which NumPy rows cross into Torch at every call. A reset should
         # convert only its replacement row; rebuilding the complete current
         # batch would show [1, 20] and [30, 21] here instead.
-        converted_markers.append(
-            [float(observation.bodies[0, 0]) for observation in observations]
-        )
+        converted_markers.append([float(observation.bodies[0, 0]) for observation in observations])
         return original(cls, observations, device=device)
 
     monkeypatch.setattr(
@@ -646,12 +637,8 @@ def test_shared_transition_matches_the_first_stored_rollout_row() -> None:
     )
     assert torch.equal(direct.policy_output.values, rollout.values)
     assert [result.reward for result in direct.results] == rollout.rewards.tolist()
-    assert [result.terminated for result in direct.results] == (
-        rollout.terminated.tolist()
-    )
-    assert [result.truncated for result in direct.results] == (
-        rollout.truncated.tolist()
-    )
+    assert [result.terminated for result in direct.results] == (rollout.terminated.tolist())
+    assert [result.truncated for result in direct.results] == (rollout.truncated.tolist())
 
 
 def test_failed_deferred_validation_never_calls_the_environment() -> None:

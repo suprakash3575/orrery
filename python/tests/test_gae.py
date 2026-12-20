@@ -72,9 +72,7 @@ def test_gae_bootstraps_every_truncation_in_one_environment_column() -> None:
     # values model critic evaluations of the actual observation after each turn.
     rewards = torch.zeros((5, 1), dtype=torch.float64)
     values = torch.full((5, 1), 0.1, dtype=torch.float64)
-    next_values = torch.tensor(
-        [[0.4], [0.2], [0.5], [0.2], [0.3]], dtype=torch.float64
-    )
+    next_values = torch.tensor([[0.4], [0.2], [0.5], [0.2], [0.3]], dtype=torch.float64)
     terminated = torch.zeros((5, 1), dtype=torch.bool)
     truncated = torch.tensor([[True], [False], [True], [False], [False]])
 
@@ -90,9 +88,7 @@ def test_gae_bootstraps_every_truncation_in_one_environment_column() -> None:
 
     # At the truncations, the deltas bootstrap from 0.4 and 0.5 but do not
     # inherit advantages from the reset episodes that follow them.
-    expected = torch.tensor(
-        [[0.26], [0.332], [0.35], [0.2024], [0.17]], dtype=torch.float64
-    )
+    expected = torch.tensor([[0.26], [0.332], [0.35], [0.2024], [0.17]], dtype=torch.float64)
     torch.testing.assert_close(advantages, expected)
 
 

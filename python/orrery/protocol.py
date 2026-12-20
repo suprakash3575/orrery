@@ -17,16 +17,15 @@ send each request.
 
 from __future__ import annotations
 
+import math
+import struct
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
-import math
-import struct
 from typing import Any, BinaryIO, Final
 
 import numpy as np
 from numpy.typing import NDArray
-
 
 # The protocol and observation names are persisted in run configuration and
 # checkpoints. env-v3 carries obs-v2 observations and nothing else. The version
@@ -112,18 +111,12 @@ PLAYER_FEATURE_SHIPS: Final = 0
 # One observation is stored as seven consecutive columns. Calculate its wire
 # size from the documented shapes so future decoder checks use one source of
 # truth instead of scattering the literal 7,052 throughout the module.
-BODY_FEATURE_BYTES_PER_ENVIRONMENT: Final = (
-    BODY_SLOTS * BODY_FEATURES * FLOAT32_BYTES
-)
-PLAYER_FEATURE_BYTES_PER_ENVIRONMENT: Final = (
-    PLAYER_SLOTS * PLAYER_FEATURES * FLOAT32_BYTES
-)
+BODY_FEATURE_BYTES_PER_ENVIRONMENT: Final = BODY_SLOTS * BODY_FEATURES * FLOAT32_BYTES
+PLAYER_FEATURE_BYTES_PER_ENVIRONMENT: Final = PLAYER_SLOTS * PLAYER_FEATURES * FLOAT32_BYTES
 BODY_MASK_BYTES_PER_ENVIRONMENT: Final = BODY_SLOTS * BOOL_WIRE_BYTES
 OWNED_MASK_BYTES_PER_ENVIRONMENT: Final = BODY_SLOTS * BOOL_WIRE_BYTES
 PLAYER_MASK_BYTES_PER_ENVIRONMENT: Final = PLAYER_SLOTS * BOOL_WIRE_BYTES
-TARGET_MASK_BYTES_PER_ENVIRONMENT: Final = (
-    BODY_SLOTS * BODY_SLOTS * BOOL_WIRE_BYTES
-)
+TARGET_MASK_BYTES_PER_ENVIRONMENT: Final = BODY_SLOTS * BODY_SLOTS * BOOL_WIRE_BYTES
 SLOT_BODY_ID_BYTES_PER_ENVIRONMENT: Final = BODY_SLOTS * INT32_BYTES
 
 OBSERVATION_BYTES_PER_ENVIRONMENT: Final = (
@@ -141,9 +134,7 @@ OBSERVATION_BYTES_PER_ENVIRONMENT: Final = (
 STEP_REQUEST_PREFIX_BYTES: Final = UINT32_BYTES
 STEP_REQUEST_BYTES_PER_ENVIRONMENT: Final = UINT32_BYTES + BODY_SLOTS * INT8_BYTES
 RESET_RESPONSE_PREFIX_BYTES: Final = INT64_BYTES + UINT32_BYTES
-RESET_IDENTITY_BYTES_PER_ENVIRONMENT: Final = (
-    UINT32_BYTES + INT64_BYTES + UINT8_BYTES + BOOL_WIRE_BYTES
-)
+RESET_IDENTITY_BYTES_PER_ENVIRONMENT: Final = UINT32_BYTES + INT64_BYTES + UINT8_BYTES + BOOL_WIRE_BYTES
 STEP_RESPONSE_PREFIX_BYTES: Final = UINT32_BYTES
 # Reward, terminated flag, truncated flag, end reason, and turn follow the
 # identity columns in every step result.
@@ -179,10 +170,7 @@ END_LEARNER_ELIMINATED: Final = 2
 # contract above.
 _FRAME_HEADER = struct.Struct("<4sBBHI")
 if _FRAME_HEADER.size != FRAME_HEADER_SIZE:
-    raise RuntimeError(
-        f"env-v3 header format is {_FRAME_HEADER.size} bytes, "
-        f"want {FRAME_HEADER_SIZE}"
-    )
+    raise RuntimeError(f"env-v3 header format is {_FRAME_HEADER.size} bytes, want {FRAME_HEADER_SIZE}")
 
 _RESPONSE_FOR_REQUEST: Final = {
     MessageType.CREATE_REQUEST: MessageType.CREATE_RESPONSE,
@@ -215,9 +203,7 @@ class RemoteProtocolError(ProtocolError):
         """Preserve stable fields so EnvClient can report and count the error."""
 
         location = "" if env_id is None else f" for environment {env_id}"
-        super().__init__(
-            f"environment rejected {request_type.name}{location}: {kind}: {message}"
-        )
+        super().__init__(f"environment rejected {request_type.name}{location}: {kind}: {message}")
         self.request_type = request_type
         self.kind = kind
         self.remote_message = message
@@ -435,8 +421,7 @@ class _ColumnDecoder:
             # This indicates a decoder-layout bug because callers check the
             # exact complete size before any column is exposed.
             raise RuntimeError(
-                f"env-v3 {field} decoder needs bytes through {end}, "
-                f"payload has {len(self._payload)}"
+                f"env-v3 {field} decoder needs bytes through {end}, payload has {len(self._payload)}"
             )
         result = np.frombuffer(
             self._payload,
@@ -465,8 +450,7 @@ class _ColumnDecoder:
             flat_index = int(np.flatnonzero(~valid)[0])
             bad_value = int(wire_values.reshape(-1)[flat_index])
             raise ProtocolError(
-                f"env-v3 {field} contains Boolean byte {bad_value} "
-                f"at flat index {flat_index}, want 0 or 1"
+                f"env-v3 {field} contains Boolean byte {bad_value} at flat index {flat_index}, want 0 or 1"
             )
         return wire_values.view(np.bool_)
 
@@ -489,8 +473,7 @@ class _ColumnDecoder:
             flat_index = int(np.flatnonzero(~finite)[0])
             bad_value = values.reshape(-1)[flat_index]
             raise ProtocolError(
-                f"env-v3 {field} contains non-finite value {bad_value!r} "
-                f"at flat index {flat_index}"
+                f"env-v3 {field} contains non-finite value {bad_value!r} at flat index {flat_index}"
             )
         return values
 
@@ -498,10 +481,7 @@ class _ColumnDecoder:
         """Assert that the declared layout consumed the complete payload."""
 
         if self._offset != len(self._payload):
-            raise RuntimeError(
-                f"env-v3 column decoder left "
-                f"{len(self._payload) - self._offset} bytes"
-            )
+            raise RuntimeError(f"env-v3 column decoder left {len(self._payload) - self._offset} bytes")
 
 
 def encode_create_payload(
@@ -526,8 +506,7 @@ def encode_create_payload(
     checked_batch = _checked_uint32(batch, "batch size")
     if checked_batch > MAX_BATCH_SIZE:
         raise ValueError(
-            f"env-v3 batch size {checked_batch} does not fit one step "
-            f"response, maximum is {MAX_BATCH_SIZE}"
+            f"env-v3 batch size {checked_batch} does not fit one step response, maximum is {MAX_BATCH_SIZE}"
         )
     seed_start = _checked_int64(seed_range[0], "seed-range start")
     seed_end = _checked_int64(seed_range[1], "seed-range end")
@@ -607,15 +586,10 @@ def encode_reset_payload(
     seen_overrides: set[int] = set()
     for index, override in enumerate(overrides):
         if not isinstance(override, ResetOverride):
-            raise TypeError(
-                f"env-v3 reset override {index} is "
-                f"{type(override).__name__}, want ResetOverride"
-            )
+            raise TypeError(f"env-v3 reset override {index} is {type(override).__name__}, want ResetOverride")
         env_id = _checked_uint32(override.env_id, f"reset override {index} env_id")
         if env_id in seen_overrides:
-            raise ValueError(
-                f"env-v3 reset overrides repeat environment ID {env_id}"
-            )
+            raise ValueError(f"env-v3 reset overrides repeat environment ID {env_id}")
         seen_overrides.add(env_id)
         seed = _checked_int64(override.seed, f"reset override {env_id} seed")
         # A u8 can express 0 through 255. Go still decides which of those seats
@@ -641,9 +615,7 @@ def encode_reset_payload(
         payload.extend(np.asarray(sorted_ids, dtype=UINT32_DTYPE).tobytes())
 
     # The override count is written the same way and must also fit in a u32.
-    override_count = _checked_uint32(
-        len(checked_overrides), "reset override count"
-    )
+    override_count = _checked_uint32(len(checked_overrides), "reset override count")
     payload.extend(_UINT32.pack(override_count))
     for env_id, seed, seat in checked_overrides:
         # ``_RESET_OVERRIDE`` is the struct format "<IqB": u32 env_id, i64
@@ -716,9 +688,7 @@ def encode_step_payload(
     if env_ids is not None:
         raise TypeError("env-v3 step env_ids are only used with a NumPy target array")
     if not isinstance(action_targets, Mapping):
-        raise TypeError(
-            "env-v3 step actions must be a mapping or an integer NumPy array"
-        )
+        raise TypeError("env-v3 step actions must be a mapping or an integer NumPy array")
 
     # Stage 1: validate each environment ID and keep it paired with its row.
     # A plain dict cannot hold the same key twice, but a custom Mapping can
@@ -755,13 +725,10 @@ def encode_step_payload(
         try:
             row_length = len(row)
         except TypeError as error:
-            raise TypeError(
-                f"env-v3 environment {env_id} target row has no length"
-            ) from error
+            raise TypeError(f"env-v3 environment {env_id} target row has no length") from error
         if row_length != BODY_SLOTS:
             raise ValueError(
-                f"env-v3 environment {env_id} has {row_length} "
-                f"packed targets, want {BODY_SLOTS}"
+                f"env-v3 environment {env_id} has {row_length} packed targets, want {BODY_SLOTS}"
             )
         checked_row: list[int] = []
         for source_slot, target in enumerate(row):
@@ -779,9 +746,7 @@ def encode_step_payload(
                 )
             checked_row.append(value)
         checked_targets.append(checked_row)
-    environment_count = _checked_uint32(
-        len(env_ids), "step environment count"
-    )
+    environment_count = _checked_uint32(len(env_ids), "step environment count")
 
     # Every row now has exactly 44 integers in -1..43, so the conversion
     # below cannot fail and narrowing to one signed byte each cannot change
@@ -800,15 +765,9 @@ def encode_step_payload(
     # Stage 4: confirm the payload has exactly the size the layout predicts.
     # A mismatch means this encoder has a bug, not that the caller passed bad
     # input, which is why it raises RuntimeError rather than ValueError.
-    expected_size = (
-        STEP_REQUEST_PREFIX_BYTES
-        + len(env_ids) * STEP_REQUEST_BYTES_PER_ENVIRONMENT
-    )
+    expected_size = STEP_REQUEST_PREFIX_BYTES + len(env_ids) * STEP_REQUEST_BYTES_PER_ENVIRONMENT
     if len(payload) != expected_size:
-        raise RuntimeError(
-            f"env-v3 step encoder produced {len(payload)} bytes, "
-            f"expected {expected_size}"
-        )
+        raise RuntimeError(f"env-v3 step encoder produced {len(payload)} bytes, expected {expected_size}")
     return _checked_payload_size(bytes(payload), "step request")
 
 
@@ -856,8 +815,7 @@ def _encode_step_array_payload(
     # ``ndim`` is the number of dimensions. It must be 2 (games x slots).
     if action_targets.ndim != 2:
         raise ValueError(
-            f"env-v3 step targets have shape {action_targets.shape}, "
-            f"want (environments, {BODY_SLOTS})"
+            f"env-v3 step targets have shape {action_targets.shape}, want (environments, {BODY_SLOTS})"
         )
     if action_targets.shape[1] != BODY_SLOTS:
         raise ValueError(
@@ -867,9 +825,7 @@ def _encode_step_array_payload(
     # ``dtype.kind`` is "i" for signed and "u" for unsigned integers. This
     # check is what rules out Booleans (kind "b") and floats (kind "f").
     if action_targets.dtype.kind not in {"i", "u"}:
-        raise TypeError(
-            f"env-v3 step targets have dtype {action_targets.dtype}, want integers"
-        )
+        raise TypeError(f"env-v3 step targets have dtype {action_targets.dtype}, want integers")
 
     # Stage 2: validate the IDs and match them to the rows.
     # Keep IDs in their input order until the same permutation can be applied
@@ -879,13 +835,8 @@ def _encode_step_array_payload(
     # One row per ID: N IDs need exactly N rows.
     expected_shape = (len(checked_ids), BODY_SLOTS)
     if action_targets.shape != expected_shape:
-        raise ValueError(
-            f"env-v3 step targets have shape {action_targets.shape}, "
-            f"want {expected_shape}"
-        )
-    environment_count = _checked_uint32(
-        len(checked_ids), "step environment count"
-    )
+        raise ValueError(f"env-v3 step targets have shape {action_targets.shape}, want {expected_shape}")
+    environment_count = _checked_uint32(len(checked_ids), "step environment count")
 
     # Stage 3: range-check every target at once. Comparing a NumPy array
     # with a number gives a same-shaped array of True/False, one per target,
@@ -927,9 +878,7 @@ def _encode_step_array_payload(
         # True. Select the first one so the error consistently reports the first
         # repeated ID in numeric order.
         duplicate_index = int(np.flatnonzero(sorted_ids[1:] == sorted_ids[:-1])[0])
-        raise ValueError(
-            f"env-v3 step repeats environment ID {int(sorted_ids[duplicate_index])}"
-        )
+        raise ValueError(f"env-v3 step repeats environment ID {int(sorted_ids[duplicate_index])}")
     # ``action_targets[order]`` reorders the rows to match ``sorted_ids``. It
     # always makes a new array, so the caller's array is never changed. Every
     # value is already known to be in -1..43, so narrowing to one signed byte
@@ -940,22 +889,14 @@ def _encode_step_array_payload(
     # Stage 5: join the three sections in wire order. ``order="C"`` writes
     # the targets row by row, so all 44 for the first ID come first.
     payload = (
-        _UINT32.pack(environment_count)
-        + sorted_ids.tobytes(order="C")
-        + packed_targets.tobytes(order="C")
+        _UINT32.pack(environment_count) + sorted_ids.tobytes(order="C") + packed_targets.tobytes(order="C")
     )
     # Stage 6: confirm the payload has exactly the size the layout predicts.
     # A mismatch means this encoder has a bug, not that the caller passed bad
     # input, which is why it raises RuntimeError rather than ValueError.
-    expected_size = (
-        STEP_REQUEST_PREFIX_BYTES
-        + len(checked_ids) * STEP_REQUEST_BYTES_PER_ENVIRONMENT
-    )
+    expected_size = STEP_REQUEST_PREFIX_BYTES + len(checked_ids) * STEP_REQUEST_BYTES_PER_ENVIRONMENT
     if len(payload) != expected_size:
-        raise RuntimeError(
-            f"env-v3 step encoder produced {len(payload)} bytes, "
-            f"expected {expected_size}"
-        )
+        raise RuntimeError(f"env-v3 step encoder produced {len(payload)} bytes, expected {expected_size}")
     return _checked_payload_size(payload, "step request")
 
 
@@ -978,19 +919,11 @@ def decode_create_response(payload: bytes) -> DecodedCreateResponse:
     offset = 0
     engine, offset = _decode_string(checked_payload, offset, "create engine")
     schema, offset = _decode_string(checked_payload, offset, "create schema")
-    generator, offset = _decode_string(
-        checked_payload, offset, "create generator"
-    )
+    generator, offset = _decode_string(checked_payload, offset, "create generator")
     opponent, offset = _decode_string(checked_payload, offset, "create opponent")
-    seed_start, offset = _decode_int64(
-        checked_payload, offset, "create seed-range start"
-    )
-    seed_end, offset = _decode_int64(
-        checked_payload, offset, "create seed-range end"
-    )
-    schedule, offset = _decode_string(
-        checked_payload, offset, "create schedule"
-    )
+    seed_start, offset = _decode_int64(checked_payload, offset, "create seed-range start")
+    seed_end, offset = _decode_int64(checked_payload, offset, "create seed-range end")
+    schedule, offset = _decode_string(checked_payload, offset, "create schedule")
     cursor, offset = _decode_int64(checked_payload, offset, "create cursor")
 
     # Four u32 sizes close the payload, in ObservationDimensions field order.
@@ -1004,21 +937,14 @@ def decode_create_response(payload: bytes) -> DecodedCreateResponse:
     )
     dimension_values: list[int] = []
     for field, expected in dimension_fields:
-        value, offset = _decode_uint32(
-            checked_payload, offset, f"create {field}"
-        )
+        value, offset = _decode_uint32(checked_payload, offset, f"create {field}")
         if value != expected:
-            raise ProtocolError(
-                f"env-v3 create reports {value} {field}, want {expected}"
-            )
+            raise ProtocolError(f"env-v3 create reports {value} {field}, want {expected}")
         dimension_values.append(value)
     _require_complete_payload(checked_payload, offset, "create response")
 
     if schema != OBSERVATION_SCHEMA:
-        raise ProtocolError(
-            f"env-v3 observation schema is {schema!r}, "
-            f"want {OBSERVATION_SCHEMA!r}"
-        )
+        raise ProtocolError(f"env-v3 observation schema is {schema!r}, want {OBSERVATION_SCHEMA!r}")
     return DecodedCreateResponse(
         engine=engine,
         schema=schema,
@@ -1056,15 +982,12 @@ def decode_reset_response(
     cursor = struct.unpack_from("<q", checked_payload, 0)[0]
     environment_count = struct.unpack_from("<I", checked_payload, INT64_BYTES)[0]
     expected_size = RESET_RESPONSE_PREFIX_BYTES + environment_count * (
-        RESET_IDENTITY_BYTES_PER_ENVIRONMENT
-        + OBSERVATION_BYTES_PER_ENVIRONMENT
+        RESET_IDENTITY_BYTES_PER_ENVIRONMENT + OBSERVATION_BYTES_PER_ENVIRONMENT
     )
     _require_exact_payload_size(checked_payload, expected_size, "reset response")
 
     columns = _ColumnDecoder(checked_payload, RESET_RESPONSE_PREFIX_BYTES)
-    identities = _decode_episode_identity_columns(
-        columns, environment_count
-    )
+    identities = _decode_episode_identity_columns(columns, environment_count)
     _validate_episode_identity_columns(
         identities,
         expected_env_ids,
@@ -1105,32 +1028,21 @@ def decode_step_response(
         )
     environment_count = struct.unpack_from("<I", checked_payload, 0)[0]
     expected_size = STEP_RESPONSE_PREFIX_BYTES + environment_count * (
-        STEP_RESULT_BYTES_PER_ENVIRONMENT
-        + OBSERVATION_BYTES_PER_ENVIRONMENT
+        STEP_RESULT_BYTES_PER_ENVIRONMENT + OBSERVATION_BYTES_PER_ENVIRONMENT
     )
     _require_exact_payload_size(checked_payload, expected_size, "step response")
 
     columns = _ColumnDecoder(checked_payload, STEP_RESPONSE_PREFIX_BYTES)
-    identities = _decode_episode_identity_columns(
-        columns, environment_count
-    )
+    identities = _decode_episode_identity_columns(columns, environment_count)
     _validate_episode_identity_columns(
         identities,
         expected_env_ids,
         "step response",
     )
-    rewards = columns.finite_float_array(
-        FLOAT32_DTYPE, (environment_count,), "step rewards"
-    )
-    terminated = columns.boolean_array(
-        (environment_count,), "step terminated flags"
-    )
-    truncated = columns.boolean_array(
-        (environment_count,), "step truncated flags"
-    )
-    end_reasons = columns.array(
-        UINT8_DTYPE, (environment_count,), "step end reasons"
-    )
+    rewards = columns.finite_float_array(FLOAT32_DTYPE, (environment_count,), "step rewards")
+    terminated = columns.boolean_array((environment_count,), "step terminated flags")
+    truncated = columns.boolean_array((environment_count,), "step truncated flags")
+    end_reasons = columns.array(UINT8_DTYPE, (environment_count,), "step end reasons")
     _validate_end_reasons(identities.env_ids, end_reasons, terminated)
     turns = columns.array(UINT32_DTYPE, (environment_count,), "step turns")
     observations = _decode_observation_columns(columns, environment_count)
@@ -1155,13 +1067,10 @@ def decode_close_response(payload: bytes) -> bool:
     checked_payload = _checked_response_payload(payload, "close response")
     if len(checked_payload) != CLOSE_RESPONSE_BYTES:
         raise ProtocolError(
-            f"env-v3 close response has {len(checked_payload)} bytes, "
-            f"want exactly {CLOSE_RESPONSE_BYTES}"
+            f"env-v3 close response has {len(checked_payload)} bytes, want exactly {CLOSE_RESPONSE_BYTES}"
         )
     if checked_payload[0] != 1:
-        raise ProtocolError(
-            f"env-v3 close response is {checked_payload[0]}, want 1"
-        )
+        raise ProtocolError(f"env-v3 close response is {checked_payload[0]}, want 1")
     return True
 
 
@@ -1228,8 +1137,7 @@ def _validate_episode_identity_columns(
     # not broadcast arrays of different lengths.
     if env_ids.size != expected.size:
         raise ProtocolError(
-            f"env-v3 {field} returned {env_ids.size} environments, "
-            f"request named {expected.size}"
+            f"env-v3 {field} returned {env_ids.size} environments, request named {expected.size}"
         )
 
     # Counts alone are insufficient: [3, 8] and [3, 9] both contain two IDs.
@@ -1240,8 +1148,7 @@ def _validate_episode_identity_columns(
     if bool(np.any(mismatched)):
         row = int(np.flatnonzero(mismatched)[0])
         raise ProtocolError(
-            f"env-v3 {field} environment ID at row {row} is "
-            f"{int(env_ids[row])}, want {int(expected[row])}"
+            f"env-v3 {field} environment ID at row {row} is {int(env_ids[row])}, want {int(expected[row])}"
         )
 
     # env-v3 stores a seat in one unsigned byte, which could represent 0..255.
@@ -1305,15 +1212,9 @@ def _decode_observation_columns(
         (environment_count, PLAYER_SLOTS, PLAYER_FEATURES),
         "observation players",
     )
-    body_mask = columns.boolean_array(
-        (environment_count, BODY_SLOTS), "observation body mask"
-    )
-    owned_mask = columns.boolean_array(
-        (environment_count, BODY_SLOTS), "observation owned-body mask"
-    )
-    player_mask = columns.boolean_array(
-        (environment_count, PLAYER_SLOTS), "observation player mask"
-    )
+    body_mask = columns.boolean_array((environment_count, BODY_SLOTS), "observation body mask")
+    owned_mask = columns.boolean_array((environment_count, BODY_SLOTS), "observation owned-body mask")
+    player_mask = columns.boolean_array((environment_count, PLAYER_SLOTS), "observation player mask")
     target_mask = columns.boolean_array(
         (environment_count, BODY_SLOTS, BODY_SLOTS),
         "observation target mask",
@@ -1338,14 +1239,9 @@ def _checked_response_payload(payload: object, field: str) -> bytes:
     """Require immutable, frame-bounded storage for zero-copy response views."""
 
     if not isinstance(payload, bytes):
-        raise TypeError(
-            f"env-v3 {field} payload is {type(payload).__name__}, want bytes"
-        )
+        raise TypeError(f"env-v3 {field} payload is {type(payload).__name__}, want bytes")
     if len(payload) > MAX_PAYLOAD_SIZE:
-        raise ProtocolError(
-            f"env-v3 {field} has {len(payload)} bytes, "
-            f"maximum is {MAX_PAYLOAD_SIZE}"
-        )
+        raise ProtocolError(f"env-v3 {field} has {len(payload)} bytes, maximum is {MAX_PAYLOAD_SIZE}")
     return payload
 
 
@@ -1358,17 +1254,14 @@ def _require_exact_payload_size(
 
     if len(payload) != expected_size:
         raise ProtocolError(
-            f"env-v3 {field} has {len(payload)} bytes, "
-            f"count requires exactly {expected_size}"
+            f"env-v3 {field} has {len(payload)} bytes, count requires exactly {expected_size}"
         )
 
 
 def _checked_integer(value: object, field: str) -> int:
     """Return one Python integer while rejecting Boolean lookalikes."""
 
-    if isinstance(value, (bool, np.bool_)) or not isinstance(
-        value, (int, np.integer)
-    ):
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
         raise TypeError(f"env-v3 {field} is {value!r}, want an integer")
     return int(value)
 
@@ -1383,9 +1276,7 @@ def _checked_integer_range(
 
     checked = _checked_integer(value, field)
     if checked < minimum or checked > maximum:
-        raise ValueError(
-            f"env-v3 {field} is {checked}, want {minimum} through {maximum}"
-        )
+        raise ValueError(f"env-v3 {field} is {checked}, want {minimum} through {maximum}")
     return checked
 
 
@@ -1426,15 +1317,9 @@ def _checked_expected_env_id_array(
             dtype=UINT32_DTYPE,
         )
     if env_ids.ndim != 1:
-        raise ValueError(
-            f"env-v3 {field} environment IDs have shape {env_ids.shape}, "
-            "want one dimension"
-        )
+        raise ValueError(f"env-v3 {field} environment IDs have shape {env_ids.shape}, want one dimension")
     if env_ids.dtype.kind not in {"i", "u"}:
-        raise TypeError(
-            f"env-v3 {field} environment IDs have dtype {env_ids.dtype}, "
-            "want integers"
-        )
+        raise TypeError(f"env-v3 {field} environment IDs have dtype {env_ids.dtype}, want integers")
 
     # Signed integer arrays can contain negative IDs. Both signed and unsigned
     # arrays may also use a wider dtype than u32, so check both wire boundaries
@@ -1446,8 +1331,7 @@ def _checked_expected_env_id_array(
     if not bool(np.all(representable)):
         row = int(np.flatnonzero(~representable)[0])
         raise ValueError(
-            f"env-v3 {field} environment ID {row} is {int(env_ids[row])}, "
-            f"want 0 through {(1 << 32) - 1}"
+            f"env-v3 {field} environment ID {row} is {int(env_ids[row])}, want 0 through {(1 << 32) - 1}"
         )
     checked = env_ids.astype(UINT32_DTYPE, copy=False)
 
@@ -1461,9 +1345,7 @@ def _checked_expected_env_id_array(
     duplicates = sorted_ids[1:] == sorted_ids[:-1]
     if bool(np.any(duplicates)):
         row = int(np.flatnonzero(duplicates)[0])
-        raise ValueError(
-            f"env-v3 {field} repeats environment ID {int(sorted_ids[row])}"
-        )
+        raise ValueError(f"env-v3 {field} repeats environment ID {int(sorted_ids[row])}")
     return sorted_ids
 
 
@@ -1476,26 +1358,17 @@ def _checked_env_ids_in_input_order(
     if isinstance(env_ids, np.ndarray):
         if env_ids.ndim != 1:
             raise ValueError(
-                f"env-v3 {command} environment IDs have shape {env_ids.shape}, "
-                "want one dimension"
+                f"env-v3 {command} environment IDs have shape {env_ids.shape}, want one dimension"
             )
         if env_ids.dtype.kind not in {"i", "u"}:
-            raise TypeError(
-                f"env-v3 {command} environment IDs have dtype {env_ids.dtype}, "
-                "want integers"
-            )
+            raise TypeError(f"env-v3 {command} environment IDs have dtype {env_ids.dtype}, want integers")
         values: Sequence[object] = env_ids.tolist()
-    elif isinstance(env_ids, Sequence) and not isinstance(
-        env_ids, (str, bytes, bytearray)
-    ):
+    elif isinstance(env_ids, Sequence) and not isinstance(env_ids, (str, bytes, bytearray)):
         values = env_ids
     else:
         raise TypeError(f"env-v3 {command} environment IDs must be a sequence")
 
-    return [
-        _checked_uint32(value, f"{command} environment ID {index}")
-        for index, value in enumerate(values)
-    ]
+    return [_checked_uint32(value, f"{command} environment ID {index}") for index, value in enumerate(values)]
 
 
 def _checked_sorted_env_ids(
@@ -1519,17 +1392,13 @@ def _encode_string(value: object, maximum: int, field: str) -> bytes:
     """Encode one bounded UTF-8 string with its little-endian u32 length."""
 
     if not isinstance(value, str):
-        raise TypeError(
-            f"env-v3 {field} is {type(value).__name__}, want a string"
-        )
+        raise TypeError(f"env-v3 {field} is {type(value).__name__}, want a string")
     try:
         encoded = value.encode("utf-8")
     except UnicodeEncodeError as error:
         raise ValueError(f"env-v3 {field} is not valid UTF-8") from error
     if len(encoded) > maximum:
-        raise ValueError(
-            f"env-v3 {field} has {len(encoded)} UTF-8 bytes, maximum is {maximum}"
-        )
+        raise ValueError(f"env-v3 {field} has {len(encoded)} UTF-8 bytes, maximum is {maximum}")
     return _UINT32.pack(len(encoded)) + encoded
 
 
@@ -1537,10 +1406,7 @@ def _checked_payload_size(payload: bytes, field: str) -> bytes:
     """Reject a request payload that cannot fit inside one env-v3 frame."""
 
     if len(payload) > MAX_PAYLOAD_SIZE:
-        raise ValueError(
-            f"env-v3 {field} has {len(payload)} bytes, "
-            f"maximum is {MAX_PAYLOAD_SIZE}"
-        )
+        raise ValueError(f"env-v3 {field} has {len(payload)} bytes, maximum is {MAX_PAYLOAD_SIZE}")
     return payload
 
 
@@ -1562,16 +1428,12 @@ def encode_frame(
         contiguous = not isinstance(payload, memoryview) or payload.contiguous
         payload_bytes = bytes(payload)
     except (TypeError, ValueError) as error:
-        raise TypeError(
-            "env-v3 payload must be a contiguous bytes-like value"
-        ) from error
+        raise TypeError("env-v3 payload must be a contiguous bytes-like value") from error
     if not contiguous:
         raise TypeError("env-v3 payload must be a contiguous bytes-like value")
     payload_size = len(payload_bytes)
     if payload_size > MAX_PAYLOAD_SIZE:
-        raise ProtocolError(
-            f"env-v3 payload has {payload_size} bytes, maximum is {MAX_PAYLOAD_SIZE}"
-        )
+        raise ProtocolError(f"env-v3 payload has {payload_size} bytes, maximum is {MAX_PAYLOAD_SIZE}")
     header = _FRAME_HEADER.pack(
         FRAME_MAGIC,
         int(checked_type),
@@ -1606,8 +1468,7 @@ def write_frame(
             raise ProtocolError("env-v3 stream accepted no frame bytes")
         if written > len(remaining):
             raise ProtocolError(
-                f"env-v3 stream reported writing {written} bytes from a "
-                f"{len(remaining)}-byte buffer"
+                f"env-v3 stream reported writing {written} bytes from a {len(remaining)}-byte buffer"
             )
         remaining = remaining[written:]
     try:
@@ -1626,29 +1487,19 @@ def read_frame(input_stream: BinaryIO) -> Frame:
     """
 
     header = _read_exact(input_stream, FRAME_HEADER_SIZE, "frame header")
-    magic, message_value, flags, reserved, payload_size = _FRAME_HEADER.unpack(
-        header
-    )
+    magic, message_value, flags, reserved, payload_size = _FRAME_HEADER.unpack(header)
     if magic != FRAME_MAGIC:
-        raise ProtocolError(
-            f"env-v3 frame magic is {magic!r}, want {FRAME_MAGIC!r}"
-        )
+        raise ProtocolError(f"env-v3 frame magic is {magic!r}, want {FRAME_MAGIC!r}")
     if flags != 0:
         raise ProtocolError(f"env-v3 frame flags are {flags}, want 0")
     if reserved != 0:
-        raise ProtocolError(
-            f"env-v3 frame reserved field is {reserved}, want 0"
-        )
+        raise ProtocolError(f"env-v3 frame reserved field is {reserved}, want 0")
     try:
         message_type = MessageType(message_value)
     except ValueError as error:
-        raise ProtocolError(
-            f"env-v3 frame has unknown message type {message_value:#x}"
-        ) from error
+        raise ProtocolError(f"env-v3 frame has unknown message type {message_value:#x}") from error
     if payload_size > MAX_PAYLOAD_SIZE:
-        raise ProtocolError(
-            f"env-v3 payload has {payload_size} bytes, maximum is {MAX_PAYLOAD_SIZE}"
-        )
+        raise ProtocolError(f"env-v3 payload has {payload_size} bytes, maximum is {MAX_PAYLOAD_SIZE}")
     payload = _read_exact(input_stream, payload_size, "frame payload")
     return Frame(message_type=message_type, payload=payload)
 
@@ -1672,8 +1523,7 @@ def read_response_frame(
     expected = _RESPONSE_FOR_REQUEST[checked_request]
     if frame.message_type is not expected:
         raise ProtocolError(
-            f"env-v3 {checked_request.name} received {frame.message_type.name}, "
-            f"want {expected.name}"
+            f"env-v3 {checked_request.name} received {frame.message_type.name}, want {expected.name}"
         )
     return frame
 
@@ -1711,18 +1561,12 @@ def _read_exact(input_stream: BinaryIO, size: int, field: str) -> bytes:
         if chunk is None:
             raise ProtocolError(f"env-v3 stream returned no value for {field}")
         if not isinstance(chunk, bytes):
-            raise ProtocolError(
-                f"env-v3 stream returned {type(chunk).__name__} for {field}, "
-                "want bytes"
-            )
+            raise ProtocolError(f"env-v3 stream returned {type(chunk).__name__} for {field}, want bytes")
         if not chunk:
-            raise ProtocolError(
-                f"truncated env-v3 {field}: received {received} of {size} bytes"
-            )
+            raise ProtocolError(f"truncated env-v3 {field}: received {received} of {size} bytes")
         if len(chunk) > size - received:
             raise ProtocolError(
-                f"env-v3 stream returned {len(chunk)} bytes while {size - received} "
-                f"bytes remained in {field}"
+                f"env-v3 stream returned {len(chunk)} bytes while {size - received} bytes remained in {field}"
             )
         chunks.append(chunk)
         received += len(chunk)
@@ -1745,18 +1589,13 @@ def _decode_remote_error(
     kind, offset = _decode_string(payload, offset, "error kind")
     message, offset = _decode_string(payload, offset, "error message")
     if offset != len(payload):
-        raise ProtocolError(
-            f"env-v3 error payload has {len(payload) - offset} trailing bytes"
-        )
+        raise ProtocolError(f"env-v3 error payload has {len(payload) - offset} trailing bytes")
     if failed_value != int(expected_request):
         raise ProtocolError(
-            f"env-v3 error answers request type {failed_value:#x}, "
-            f"want {int(expected_request):#x}"
+            f"env-v3 error answers request type {failed_value:#x}, want {int(expected_request):#x}"
         )
     if env_id_value < -1:
-        raise ProtocolError(
-            f"env-v3 error environment ID is {env_id_value}, want -1 or greater"
-        )
+        raise ProtocolError(f"env-v3 error environment ID is {env_id_value}, want -1 or greater")
     env_id = None if env_id_value == -1 else env_id_value
     return RemoteProtocolError(
         request_type=expected_request,
@@ -1778,15 +1617,10 @@ def _decode_string(
     length = struct.unpack_from("<I", payload, offset)[0]
     offset += UINT32_BYTES
     if length > MAX_STRING_SIZE:
-        raise ProtocolError(
-            f"env-v3 {field} has {length} bytes, maximum is {MAX_STRING_SIZE}"
-        )
+        raise ProtocolError(f"env-v3 {field} has {length} bytes, maximum is {MAX_STRING_SIZE}")
     end = offset + length
     if end > len(payload):
-        raise ProtocolError(
-            f"env-v3 {field} needs {length} bytes, "
-            f"only {len(payload) - offset} remain"
-        )
+        raise ProtocolError(f"env-v3 {field} needs {length} bytes, only {len(payload) - offset} remain")
     try:
         value = payload[offset:end].decode("utf-8")
     except UnicodeDecodeError as error:
@@ -1799,10 +1633,7 @@ def _decode_int64(payload: bytes, offset: int, field: str) -> tuple[int, int]:
 
     end = offset + INT64_BYTES
     if end > len(payload):
-        raise ProtocolError(
-            f"env-v3 {field} needs {INT64_BYTES} bytes, "
-            f"only {len(payload) - offset} remain"
-        )
+        raise ProtocolError(f"env-v3 {field} needs {INT64_BYTES} bytes, only {len(payload) - offset} remain")
     return struct.unpack_from("<q", payload, offset)[0], end
 
 
@@ -1811,10 +1642,7 @@ def _decode_uint32(payload: bytes, offset: int, field: str) -> tuple[int, int]:
 
     end = offset + UINT32_BYTES
     if end > len(payload):
-        raise ProtocolError(
-            f"env-v3 {field} needs {UINT32_BYTES} bytes, "
-            f"only {len(payload) - offset} remain"
-        )
+        raise ProtocolError(f"env-v3 {field} needs {UINT32_BYTES} bytes, only {len(payload) - offset} remain")
     return struct.unpack_from("<I", payload, offset)[0], end
 
 
@@ -1822,6 +1650,4 @@ def _require_complete_payload(payload: bytes, offset: int, field: str) -> None:
     """Reject bytes left after a variable-layout decoder reads every field."""
 
     if offset != len(payload):
-        raise ProtocolError(
-            f"env-v3 {field} has {len(payload) - offset} trailing bytes"
-        )
+        raise ProtocolError(f"env-v3 {field} has {len(payload) - offset} trailing bytes")

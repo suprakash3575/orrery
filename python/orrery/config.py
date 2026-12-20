@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import math
+import tomllib
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
-import math
 from pathlib import Path
 from typing import Any
-import tomllib
 
 from .env_client import (
     GENERATOR_FOR_PLAYERS,
@@ -15,7 +15,6 @@ from .env_client import (
     PROTOCOL_VERSION,
     SCHEDULE_TRAIN_V2,
 )
-
 
 # rl-v2 is the only training contract. It fixes the rollout layout that gives
 # one PPO update its meaning: 64 consecutive turns from each of 512 games, or
@@ -226,9 +225,7 @@ class RunConfig:
 
         scaled_wins = self.release_required_wins * self.held_out_games
         if scaled_wins % self.release_games != 0:
-            raise ValueError(
-                "release win fraction does not produce a whole held-out win count"
-            )
+            raise ValueError("release win fraction does not produce a whole held-out win count")
         return scaled_wins // self.release_games
 
     def __post_init__(self) -> None:
@@ -236,11 +233,19 @@ class RunConfig:
             raise ValueError("device must be 'cpu' or 'cuda'")
 
         positive_integers = (
-            "environment_count", "rollout_steps", "minibatch_size", "ppo_epochs",
-            "checkpoint_every_updates", "smoke_evaluation_every_steps",
-            "pipeline_gate_every_steps", "review_steps", "initial_step_ceiling",
-            "cumulative_step_ceiling", "pipeline_validation_seeds",
-            "pipeline_required_wins", "release_validation_seeds",
+            "environment_count",
+            "rollout_steps",
+            "minibatch_size",
+            "ppo_epochs",
+            "checkpoint_every_updates",
+            "smoke_evaluation_every_steps",
+            "pipeline_gate_every_steps",
+            "review_steps",
+            "initial_step_ceiling",
+            "cumulative_step_ceiling",
+            "pipeline_validation_seeds",
+            "pipeline_required_wins",
+            "release_validation_seeds",
             "release_required_wins",
         )
         for name in positive_integers:
@@ -255,16 +260,10 @@ class RunConfig:
         if self.batch_size % self.minibatch_size != 0:
             raise ValueError("rollout batch size must be divisible by minibatch_size")
         if self.batch_size > self.pipeline_gate_every_steps:
-            raise ValueError(
-                "one rollout batch must not cross more than one pipeline-gate boundary"
-            )
-        if self.pipeline_validation_seeds > (
-            self.validation_seeds.end - self.validation_seeds.start
-        ):
+            raise ValueError("one rollout batch must not cross more than one pipeline-gate boundary")
+        if self.pipeline_validation_seeds > (self.validation_seeds.end - self.validation_seeds.start):
             raise ValueError("pipeline validation sample exceeds the validation seed range")
-        if self.release_validation_seeds > (
-            self.validation_seeds.end - self.validation_seeds.start
-        ):
+        if self.release_validation_seeds > (self.validation_seeds.end - self.validation_seeds.start):
             raise ValueError("release validation sample exceeds the validation seed range")
         if not self.review_steps < self.initial_step_ceiling <= self.cumulative_step_ceiling:
             raise ValueError("step budgets must satisfy review < initial <= cumulative")
@@ -275,9 +274,14 @@ class RunConfig:
             if not 0.0 <= value <= 1.0:
                 raise ValueError(f"{name} must be in [0, 1]")
         positive_floats = (
-            "learning_rate", "value_coefficient", "launch_entropy_initial",
-            "launch_entropy_final", "target_entropy_initial", "target_entropy_final",
-            "max_gradient_norm", "approximate_kl_warning",
+            "learning_rate",
+            "value_coefficient",
+            "launch_entropy_initial",
+            "launch_entropy_final",
+            "target_entropy_initial",
+            "target_entropy_final",
+            "max_gradient_norm",
+            "approximate_kl_warning",
         )
         for name in positive_floats:
             if getattr(self, name) <= 0.0:
@@ -304,9 +308,15 @@ class RunConfig:
             raise ValueError("target entropy schedule must not increase")
 
         identities = (
-            "contract", "training_schedule", "training_opponent", "pipeline_opponent",
-            "evaluation_policy", "protocol_version", "observation_schema",
-            "generator_version", "checkpoint_format",
+            "contract",
+            "training_schedule",
+            "training_opponent",
+            "pipeline_opponent",
+            "evaluation_policy",
+            "protocol_version",
+            "observation_schema",
+            "generator_version",
+            "checkpoint_format",
         )
         for name in identities:
             if not getattr(self, name).strip():
@@ -316,10 +326,7 @@ class RunConfig:
             raise ValueError(f"contract must be {CONTRACT!r}, got {self.contract!r}")
 
         expected_environments, expected_rollout_steps = CONTRACT_LAYOUT
-        if (
-            self.environment_count != expected_environments
-            or self.rollout_steps != expected_rollout_steps
-        ):
+        if self.environment_count != expected_environments or self.rollout_steps != expected_rollout_steps:
             raise ValueError(
                 f"contract {self.contract!r} requires "
                 f"environment_count={expected_environments} and "
@@ -347,10 +354,7 @@ class RunConfig:
         }
         for name, expected in fixed_identities.items():
             if getattr(self, name) != expected:
-                raise ValueError(
-                    f"{name} must be {expected!r} for {CONTRACT} "
-                    f"with {self.players} players"
-                )
+                raise ValueError(f"{name} must be {expected!r} for {CONTRACT} with {self.players} players")
         _check_training_opponent(self.training_opponent, self.players)
 
         if len(self.evaluation_seeds) != len(self.evaluation_pool_names):
@@ -480,6 +484,5 @@ def _check_training_opponent(opponent: str, players: int) -> None:
         )
     if len(set(entries)) == 1:
         raise ValueError(
-            "training_opponent lineup names the same spec in every seat; "
-            f"write it once: {entries[0]!r}"
+            f"training_opponent lineup names the same spec in every seat; write it once: {entries[0]!r}"
         )

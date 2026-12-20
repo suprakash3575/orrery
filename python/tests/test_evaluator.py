@@ -13,19 +13,41 @@ from torch import nn
 import orrery.evaluator as evaluator_module
 from orrery.config import SeedRange
 from orrery.env_client import (
-    BODY_FEATURES, BODY_SLOTS, END_GAME_FINISHED, END_LEARNER_ELIMINATED,
-    END_ONGOING, PLAYER_FEATURES, PLAYER_SLOTS, SCHEDULE_ROTATE, EnvClient, Episode,
-    Observation, SlotAction, StepResult,
-)
-from orrery.evaluator import (
-    EVALUATION_POLICY_V2, PROGRESS_INTERVAL_SECONDS, EvaluationOutcome,
-    EvaluationResult, RunnerTimings,
-    GameEndRecord, TurnRecord, ValidationProgress, clopper_pearson_interval,
-    decode_evaluation_targets, pipeline_gate,
-    prepare_evaluation_model, release_readiness_gate, require_complete_results, require_finite_scores,
-    run_rotated_matches, timings_evidence, validation_summary,
+    BODY_FEATURES,
+    BODY_SLOTS,
+    END_GAME_FINISHED,
+    END_LEARNER_ELIMINATED,
+    END_ONGOING,
+    PLAYER_FEATURES,
+    PLAYER_SLOTS,
+    SCHEDULE_ROTATE,
+    EnvClient,
+    Episode,
+    Observation,
+    SlotAction,
+    StepResult,
 )
 from orrery.evaluation_context import evaluation_context
+from orrery.evaluator import (
+    EVALUATION_POLICY_V2,
+    PROGRESS_INTERVAL_SECONDS,
+    EvaluationOutcome,
+    EvaluationResult,
+    GameEndRecord,
+    RunnerTimings,
+    TurnRecord,
+    ValidationProgress,
+    clopper_pearson_interval,
+    decode_evaluation_targets,
+    pipeline_gate,
+    prepare_evaluation_model,
+    release_readiness_gate,
+    require_complete_results,
+    require_finite_scores,
+    run_rotated_matches,
+    timings_evidence,
+    validation_summary,
+)
 from orrery.model import ObservationBatch, OrbitPolicy, PolicyOutput
 
 # Every runner call in these tests uses the GPU evaluator's rules on the CPU,
@@ -139,9 +161,7 @@ def test_eval_policy_v2_applies_each_decision_rule(device: str) -> None:
         output.values.to(device),
     )
     body_ids = torch.from_numpy(np.stack([observation.slot_body_id] * games)).to(device)
-    packed, flags = decode_evaluation_targets(
-        output, batch, body_ids, torch.tensor(active, device=device)
-    )
+    packed, flags = decode_evaluation_targets(output, batch, body_ids, torch.tensor(active, device=device))
     packed = packed.cpu().tolist()
 
     for index, row in enumerate(rows):
@@ -161,9 +181,7 @@ def test_eval_policy_v2_applies_each_decision_rule(device: str) -> None:
     ],
     ids=["nan launch", "inf legal target", "nan value"],
 )
-def test_eval_policy_v2_refuses_non_finite_scores_that_matter(
-    change: object, message: str
-) -> None:
+def test_eval_policy_v2_refuses_non_finite_scores_that_matter(change: object, message: str) -> None:
     """A non-finite score that could affect a decision stops validation.
 
     Without this check a NaN launch score would compare as "not greater than
@@ -206,8 +224,13 @@ def _decoder_observation() -> Observation:
     owned = observation.owned_mask.copy()
     owned[3] = True
     return Observation(
-        observation.bodies, observation.players, observation.body_mask, owned,
-        observation.player_mask, observation.target_mask, observation.slot_body_id,
+        observation.bodies,
+        observation.players,
+        observation.body_mask,
+        owned,
+        observation.player_mask,
+        observation.target_mask,
+        observation.slot_body_id,
     )
 
 
@@ -253,24 +276,24 @@ def _complete(players: int) -> list[EvaluationOutcome]:
         (lambda outcomes, _players: outcomes + outcomes[:1], "duplicate evaluation result"),
         # A seat the map does not have belongs to a different sample.
         (
-            lambda outcomes, players: outcomes
-            + [EvaluationOutcome(10, players, 1.0, 20, END_GAME_FINISHED, 1)],
+            lambda outcomes, players: (
+                outcomes + [EvaluationOutcome(10, players, 1.0, 20, END_GAME_FINISHED, 1)]
+            ),
             "unexpected evaluation result",
         ),
         (
-            lambda outcomes, _players: outcomes
-            + [EvaluationOutcome(11, 0, 1.0, 20, END_GAME_FINISHED, 1)],
+            lambda outcomes, _players: outcomes + [EvaluationOutcome(11, 0, 1.0, 20, END_GAME_FINISHED, 1)],
             "unexpected evaluation result",
         ),
         (
-            lambda outcomes, _players: [EvaluationOutcome(10, 0, 0.5, 20, END_GAME_FINISHED, 1)]
-            + outcomes[1:],
+            lambda outcomes, _players: (
+                [EvaluationOutcome(10, 0, 0.5, 20, END_GAME_FINISHED, 1)] + outcomes[1:]
+            ),
             "invalid terminal reward",
         ),
         # END_ONGOING means the game never ended; 3 is no end reason at all.
         (
-            lambda outcomes, _players: [EvaluationOutcome(10, 0, 1.0, 20, END_ONGOING, 1)]
-            + outcomes[1:],
+            lambda outcomes, _players: [EvaluationOutcome(10, 0, 1.0, 20, END_ONGOING, 1)] + outcomes[1:],
             "invalid end reason 0",
         ),
         (
@@ -278,14 +301,21 @@ def _complete(players: int) -> list[EvaluationOutcome]:
             "invalid end reason 3",
         ),
         (
-            lambda outcomes, _players: [EvaluationOutcome(10, 0, 0.0, 20, END_LEARNER_ELIMINATED, 1)]
-            + outcomes[1:],
+            lambda outcomes, _players: (
+                [EvaluationOutcome(10, 0, 0.0, 20, END_LEARNER_ELIMINATED, 1)] + outcomes[1:]
+            ),
             "eliminated learner has reward 0.0",
         ),
     ],
     ids=[
-        "missing seat", "duplicate", "foreign seat", "foreign seed", "invalid reward",
-        "ongoing", "unknown end reason", "eliminated without -1",
+        "missing seat",
+        "duplicate",
+        "foreign seat",
+        "foreign seed",
+        "invalid reward",
+        "ongoing",
+        "unknown end reason",
+        "eliminated without -1",
     ],
 )
 def test_complete_results_reject_incomplete_or_malformed_games(
@@ -330,9 +360,7 @@ def test_pipeline_gate_reports_score_and_legality_failures() -> None:
 
     assert not gate.passed
     assert gate.wins == 1
-    assert gate.failed_checks == (
-        "zero rejected actions", "at least 2 wins"
-    )
+    assert gate.failed_checks == ("zero rejected actions", "at least 2 wins")
 
 
 def test_clopper_pearson_zero_and_all_wins_match_closed_forms() -> None:
@@ -454,9 +482,7 @@ def test_release_readiness_gate_reports_every_failed_requirement() -> None:
 
 
 @pytest.mark.parametrize("players", [2, 4])
-def test_rotated_runner_returns_each_seed_and_seat_once(
-    env_command: tuple[str, ...], players: int
-) -> None:
+def test_rotated_runner_returns_each_seed_and_seat_once(env_command: tuple[str, ...], players: int) -> None:
     """Run complete rotated games through the real Go environment process.
 
     Two validation seeds should produce 2 × players games because the learner
@@ -523,7 +549,9 @@ def test_rotated_runner_reports_each_games_final_board_once(
     for record in ends:
         outcome = outcomes[(record.seed, record.seat)]
         assert (record.turn, record.reward, record.end_reason) == (
-            outcome.turns, outcome.reward, outcome.end_reason,
+            outcome.turns,
+            outcome.reward,
+            outcome.end_reason,
         )
         assert decisions[(record.seed, record.seat)] == list(range(outcome.turns))
 
@@ -583,9 +611,7 @@ def test_turn_hook_reports_each_decision_with_decoder_output(
     # Only slot 0 is owned with legal targets (slots 1 and 2). Its launch score
     # is positive and slot 2 scores highest, so it launches to slot 2; every
     # other slot holds.
-    expected_actions = [SlotAction(launch=True, target=2)] + [
-        SlotAction() for _ in range(BODY_SLOTS - 1)
-    ]
+    expected_actions = [SlotAction(launch=True, target=2)] + [SlotAction() for _ in range(BODY_SLOTS - 1)]
     monkeypatch.setattr(evaluator_module, "EnvClient", _two_turn_client(observation))
 
     records: list[TurnRecord] = []
@@ -600,12 +626,8 @@ def test_turn_hook_reports_each_decision_with_decoder_output(
         **_V2,
     )
 
-    assert [(record.env_id, record.turn) for record in records] == [
-        (0, 0), (1, 0), (0, 1), (1, 1)
-    ]
-    assert [(record.seed, record.seat) for record in records[:2]] == [
-        (1_000_000, 0), (1_000_000, 1)
-    ]
+    assert [(record.env_id, record.turn) for record in records] == [(0, 0), (1, 0), (0, 1), (1, 1)]
+    assert [(record.seed, record.seat) for record in records[:2]] == [(1_000_000, 0), (1_000_000, 1)]
     assert all(record.value == pytest.approx(0.25) for record in records)
     assert all(record.actions == tuple(expected_actions) for record in records)
     assert records[0].observation is observation
@@ -640,9 +662,7 @@ def test_turn_hook_covers_every_real_turn_without_changing_results(
     assert observed.rejected_actions == plain.rejected_actions == 0
     for outcome in observed.outcomes:
         turns = [
-            record.turn
-            for record in records
-            if (record.seed, record.seat) == (outcome.seed, outcome.seat)
+            record.turn for record in records if (record.seed, record.seat) == (outcome.seed, outcome.seat)
         ]
         assert turns == list(range(outcome.turns))
 
@@ -674,7 +694,12 @@ def test_validation_summary_matches_hand_counts() -> None:
         "launches_per_game": {"mean": 2.5, "median": 2.5, "max": 5},
         "zero_launch_games": 1,
         "episode_turns": {
-            "mean": 25.0, "min": 10, "p10": 10, "median": 25.0, "p90": 40, "max": 40,
+            "mean": 25.0,
+            "min": 10,
+            "p10": 10,
+            "median": 25.0,
+            "p90": 40,
+            "max": 40,
         },
         "eliminations": 1,
     }
@@ -696,9 +721,7 @@ def test_runner_counts_each_games_launches_and_resets_on_refill(
     refill would give 2 and 5.
     """
 
-    monkeypatch.setattr(
-        evaluator_module, "EnvClient", _scheduled_client(_observation(), [2, 3], players=2)
-    )
+    monkeypatch.setattr(evaluator_module, "EnvClient", _scheduled_client(_observation(), [2, 3], players=2))
 
     result = run_rotated_matches(
         _launching_policy(),
@@ -710,9 +733,7 @@ def test_runner_counts_each_games_launches_and_resets_on_refill(
         **_V2,
     )
 
-    assert [(item.seat, item.turns, item.launches) for item in result.outcomes] == [
-        (0, 2, 2), (1, 3, 3)
-    ]
+    assert [(item.seat, item.turns, item.launches) for item in result.outcomes] == [(0, 2, 2), (1, 3, 3)]
     # The policy runs on the CPU, so no GPU memory peak is reported.
     assert result.timings is not None
     assert result.timings.peak_allocated_bytes is None
@@ -798,7 +819,9 @@ def test_peak_memory_is_read_on_cuda_and_omitted_on_cpu(
     assert calls == [cuda]
 
     assert timings_evidence(RunnerTimings(3.0, 1.0, 2.0)) == {
-        "elapsed_seconds": 3.0, "decide_seconds": 1.0, "environment_seconds": 2.0,
+        "elapsed_seconds": 3.0,
+        "decide_seconds": 1.0,
+        "environment_seconds": 2.0,
     }
     with_peaks = timings_evidence(RunnerTimings(3.0, 1.0, 2.0, 100, 200))
     assert (with_peaks["peak_allocated_bytes"], with_peaks["peak_reserved_bytes"]) == (100, 200)
@@ -902,6 +925,7 @@ def test_runner_never_changes_the_live_policy_or_leaves_settings_behind(
 
     client = _scheduled_client(_observation(), [2, 2], players=2)
     if fail:
+
         class FailingClient(client):
             def step_packed(self, actions: dict) -> list[StepResult]:
                 raise RuntimeError("environment failed")
@@ -974,9 +998,7 @@ def test_elapsed_time_includes_preparing_the_model(
     neither phase total may include them.
     """
 
-    monkeypatch.setattr(
-        evaluator_module, "EnvClient", _scheduled_client(_observation(), [1, 1], players=2)
-    )
+    monkeypatch.setattr(evaluator_module, "EnvClient", _scheduled_client(_observation(), [1, 1], players=2))
     clock = _SteppingClock(0.0)
     real_deepcopy = evaluator_module.copy.deepcopy
 
@@ -1012,9 +1034,7 @@ def test_runner_uses_a_prepared_model_without_copying_it_again(
     another evaluator or device.
     """
 
-    monkeypatch.setattr(
-        evaluator_module, "EnvClient", _scheduled_client(_observation(), [1, 1], players=2)
-    )
+    monkeypatch.setattr(evaluator_module, "EnvClient", _scheduled_client(_observation(), [1, 1], players=2))
     prepared = prepare_evaluation_model(_IdlePolicy(), EVALUATION_POLICY_V2, "cpu")
 
     def no_copy(_value: object) -> object:
@@ -1065,14 +1085,10 @@ def test_real_policy_scores_do_not_change_when_a_neighbour_becomes_padding(
         first, second = environment.reset([0, 1])
     torch.manual_seed(0)
     target = torch.device(device)
-    prepared = prepare_evaluation_model(
-        OrbitPolicy().to(target), EVALUATION_POLICY_V2, target
-    )
+    prepared = prepare_evaluation_model(OrbitPolicy().to(target), EVALUATION_POLICY_V2, target)
 
     with evaluation_context(prepared.device):
-        both = evaluator_module._decide_packed(
-            prepared.model, {0: first, 1: second}, 2, prepared.device
-        )
+        both = evaluator_module._decide_packed(prepared.model, {0: first, 1: second}, 2, prepared.device)
         alone = evaluator_module._decide_packed(prepared.model, {0: first}, 2, prepared.device)
 
     assert alone.targets[0] == both.targets[0]
@@ -1105,9 +1121,7 @@ def test_cuda_smoke_repeats_real_policy_games_exactly(env_command: tuple[str, ..
             device="cuda",
             on_turn=records.append,
         )
-        decisions = [
-            (record.env_id, record.turn, record.actions, record.value) for record in records
-        ]
+        decisions = [(record.env_id, record.turn, record.actions, record.value) for record in records]
         return result, decisions
 
     first, first_decisions = play()
@@ -1189,8 +1203,13 @@ def _scheduled_client(
         bodies = observation.bodies.copy()
         bodies[0, 0] = game + 1
         return Observation(
-            bodies, observation.players, observation.body_mask, observation.owned_mask,
-            observation.player_mask, observation.target_mask, observation.slot_body_id,
+            bodies,
+            observation.players,
+            observation.body_mask,
+            observation.owned_mask,
+            observation.player_mask,
+            observation.target_mask,
+            observation.slot_body_id,
         )
 
     class ScheduledClient:
@@ -1201,7 +1220,7 @@ def _scheduled_client(
             self.games: dict[int, int] = {}
             self.steps: dict[int, int] = {}
 
-        def __enter__(self) -> "ScheduledClient":
+        def __enter__(self) -> ScheduledClient:
             return self
 
         def __exit__(self, *exc_info: object) -> None:
@@ -1233,8 +1252,16 @@ def _scheduled_client(
                 done = turn == game_turns[game]
                 results.append(
                     StepResult(
-                        env_id, 1_000_000 + game // players, game % players, False, marked(game),
-                        0.0, done, False, END_GAME_FINISHED if done else END_ONGOING, turn,
+                        env_id,
+                        1_000_000 + game // players,
+                        game % players,
+                        False,
+                        marked(game),
+                        0.0,
+                        done,
+                        False,
+                        END_GAME_FINISHED if done else END_ONGOING,
+                        turn,
                     )
                 )
             return results
@@ -1272,13 +1299,15 @@ def _two_turn_client(observation: Observation) -> type:
         def __init__(self, command: object, **kwargs: object) -> None:
             self.steps: dict[int, int] = {}
 
-        def __enter__(self) -> "TwoTurnClient":
+        def __enter__(self) -> TwoTurnClient:
             return self
 
         def __exit__(self, *exc_info: object) -> None:
             return None
 
-        def create(self, batch_size: int, seed_range: tuple[int, int], *args: object, **kwargs: object) -> dict:
+        def create(
+            self, batch_size: int, seed_range: tuple[int, int], *args: object, **kwargs: object
+        ) -> dict:
             self.seed = seed_range[0]
             return {"schedule": "rotate"}
 
@@ -1296,9 +1325,16 @@ def _two_turn_client(observation: Observation) -> type:
                 turn = self.steps[env_id]
                 results.append(
                     StepResult(
-                        env_id, self.seed, env_id % 2, False, observation,
-                        0.0, turn == 2, False,
-                        END_GAME_FINISHED if turn == 2 else END_ONGOING, turn,
+                        env_id,
+                        self.seed,
+                        env_id % 2,
+                        False,
+                        observation,
+                        0.0,
+                        turn == 2,
+                        False,
+                        END_GAME_FINISHED if turn == 2 else END_ONGOING,
+                        turn,
                     )
                 )
             return results
@@ -1329,9 +1365,7 @@ def _observation() -> Observation:
     target_mask[0, 1:3] = True
     body_ids = np.zeros(BODY_SLOTS, dtype=np.int32)
     body_ids[:4] = [5, 9, 3, 1]
-    return Observation(
-        bodies, players, body_mask, owned_mask, player_mask, target_mask, body_ids
-    )
+    return Observation(bodies, players, body_mask, owned_mask, player_mask, target_mask, body_ids)
 
 
 def _evaluation_result(

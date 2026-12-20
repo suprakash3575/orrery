@@ -7,18 +7,17 @@ training and evaluation still use their established commands and safety checks.
 from __future__ import annotations
 
 import csv
-from datetime import datetime
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
-from typing import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime
+from pathlib import Path
 
 from orrery.config import load_run_config
 from orrery.jsonio import json_value
 from orrery.paths import REPOSITORY_ROOT
-
 
 Input = Callable[[str], str]
 Output = Callable[[str], None]
@@ -87,7 +86,11 @@ def _show_evidence(path: Path, show: Output) -> None:
     show(f"Gate: {evidence.get('gate', evidence.get('format', 'unknown'))}")
     if counts:
         wins, losses, draws, games = counts
-        show(f"Games: {games}; wins: {wins}; losses: {losses}; draws: {draws}; win rate: {wins / games:.1%}" if games else "No games recorded.")
+        show(
+            f"Games: {games}; wins: {wins}; losses: {losses}; draws: {draws}; win rate: {wins / games:.1%}"
+            if games
+            else "No games recorded."
+        )
     if "passed" in evidence:
         show(f"Passed: {evidence['passed']}")
     if "release_thresholds_met" in evidence:
@@ -111,7 +114,11 @@ def _show_run(run: Path, show: Output) -> None:
         latest = rows[-1]
         show(f"Run: {run}")
         show(f"Updates: {latest['update']}; environment steps: {latest['environment_steps']}")
-        show(f"Training games: {games}; {totals['wins']}W {totals['losses']}L {totals['draws']}D; win rate: {totals['wins'] / games:.1%}" if games else "No completed training games yet.")
+        show(
+            f"Training games: {games}; {totals['wins']}W {totals['losses']}L {totals['draws']}D; win rate: {totals['wins'] / games:.1%}"
+            if games
+            else "No completed training games yet."
+        )
         show(f"Latest update win rate: {float(latest['win_rate']):.1%}")
     except (OSError, ValueError, KeyError) as error:
         show(f"Cannot summarize {metrics}: {error}")
@@ -177,7 +184,16 @@ def _start_training(root: Path, read: Input, show: Output, launch: Launcher) -> 
 
 
 def _resume_training(root: Path, read: Input, show: Output, launch: Launcher) -> None:
-    run = _choose([path.parent for path in _paths(root, "manifest.json") if (path.parent / "run-config.json").is_file()], root, read, show)
+    run = _choose(
+        [
+            path.parent
+            for path in _paths(root, "manifest.json")
+            if (path.parent / "run-config.json").is_file()
+        ],
+        root,
+        read,
+        show,
+    )
     if run is None:
         return
     try:
@@ -195,7 +211,9 @@ def _resume_training(root: Path, read: Input, show: Output, launch: Launcher) ->
     if checkpoint is None:
         return
     if config is None:
-        show("No config TOML matches this run's complete contract; resume through orrery.train with its original config.")
+        show(
+            "No config TOML matches this run's complete contract; resume through orrery.train with its original config."
+        )
         return
     reason = read("Review reason if this run crossed its review boundary (Enter if none): ").strip()
     args = ["--config", str(config), "--resume", str(checkpoint)]
@@ -208,21 +226,28 @@ def _resume_training(root: Path, read: Input, show: Output, launch: Launcher) ->
 
 
 def _validate_checkpoint(root: Path, read: Input, show: Output, launch: Launcher) -> None:
-    runs = [path.parent for path in _paths(root, "manifest.json") if (path.parent / "run-config.json").is_file()]
+    runs = [
+        path.parent for path in _paths(root, "manifest.json") if (path.parent / "run-config.json").is_file()
+    ]
     run = _choose(runs, root, read, show)
     if run is None:
         return
     manifest = _json(run / "manifest.json")
     checkpoints = [
-        run / entry["file"] for entry in manifest.get("checkpoints", [])
-        if (run / entry["file"]).is_file()
+        run / entry["file"] for entry in manifest.get("checkpoints", []) if (run / entry["file"]).is_file()
     ]
     checkpoint = _choose(checkpoints, root, read, show)
     if checkpoint is None:
         return
     output = root / "runs" / f"validation-{checkpoint.stem}-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}"
     show("Playing reusable validation games from every seat for this checkpoint.")
-    _run_command("scripts.validate_checkpoint", ["--checkpoint", str(checkpoint), "--out", str(output)], root, show, launch)
+    _run_command(
+        "scripts.validate_checkpoint",
+        ["--checkpoint", str(checkpoint), "--out", str(output)],
+        root,
+        show,
+        launch,
+    )
     if (output / "report.md").is_file():
         show(f"Report: {output / 'report.md'}")
 
@@ -238,14 +263,19 @@ def _protected_pool(root: Path, archive: Path) -> str:
     ledger = root / "runs" / "evaluation-pools-v1.json"
     if not ledger.is_file():
         if _paths(root, "held-out-*.json"):
-            raise ValueError("held-out results exist but runs/evaluation-pools-v1.json is missing; restore the shared ledger before another protected evaluation")
+            raise ValueError(
+                "held-out results exist but runs/evaluation-pools-v1.json is missing; restore the shared ledger before another protected evaluation"
+            )
         return "eval-1"
     manifest = _json(ledger)
     archive_info = _json(archive / "archive.json")
     fingerprint = archive_info["checkpoint_sha256"]
     for pool in manifest["pools"]:
         attempt = pool.get("attempt")
-        if attempt and (attempt.get("checkpoint_sha256") == fingerprint or attempt.get("archive_identifier") == archive_info["identifier"]):
+        if attempt and (
+            attempt.get("checkpoint_sha256") == fingerprint
+            or attempt.get("archive_identifier") == archive_info["identifier"]
+        ):
             raise ValueError(f"this checkpoint already spent {pool['name']}")
     for pool in manifest["pools"]:
         if pool["status"] == "available":
@@ -296,11 +326,15 @@ def _compare_runs(root: Path, read: Input, show: Output, launch: Launcher) -> No
     _run_command(
         "scripts.compare_training_runs",
         ["--run", f"A={first}", "--run", f"B={second}"],
-        root, show, launch,
+        root,
+        show,
+        launch,
     )
 
 
-def main_menu(root: Path = REPOSITORY_ROOT, *, read: Input = input, show: Output = print, launch: Launcher = _launch) -> int:
+def main_menu(
+    root: Path = REPOSITORY_ROOT, *, read: Input = input, show: Output = print, launch: Launcher = _launch
+) -> int:
     """Keep discovery, reports, and established workflows in one terminal session."""
 
     actions = {
@@ -314,7 +348,9 @@ def main_menu(root: Path = REPOSITORY_ROOT, *, read: Input = input, show: Output
     }
     while True:
         show("\nOrrery control center")
-        show("1. Start training  2. Resume checkpoint  3. Training runs  4. Reports and validation  5. Protected evaluation  6. Compare runs  7. Validate checkpoint  0. Exit")
+        show(
+            "1. Start training  2. Resume checkpoint  3. Training runs  4. Reports and validation  5. Protected evaluation  6. Compare runs  7. Validate checkpoint  0. Exit"
+        )
         choice = read("Choose: ").strip()
         if choice == "0" or not choice:
             return 0

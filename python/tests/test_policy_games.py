@@ -6,11 +6,10 @@ from collections.abc import Mapping
 
 import pytest
 import torch
-
 from conftest import run_games
+
 from orrery.env_client import Episode, SlotAction
 from orrery.model import ObservationBatch, OrbitPolicy, sample_actions
-
 
 # Step 3.1 requires ten complete games before the policy path is accepted.
 GAME_COUNT = 10

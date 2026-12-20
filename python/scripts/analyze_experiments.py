@@ -43,11 +43,11 @@ Run from the ``python/`` directory::
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping, Sequence
 import csv
 import json
-from pathlib import Path
 import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -59,7 +59,7 @@ from scripts.compare_diagnoses import (
     require_comparable,
     require_valid,
 )
-from scripts.run_experiments import Job, Plan, read_job_state, parse_plan
+from scripts.run_experiments import Job, Plan, parse_plan, read_job_state
 
 # Experiment 1's thresholds, as win-rate differences (a difference of -0.03
 # would be -3 points):
@@ -145,7 +145,9 @@ def read_failure(out: Path, job: Job) -> str:
         return "no reason recorded"
 
 
-def check_bot_games_complete(job_id: str, games: Sequence[Mapping[str, Any]], maps: Sequence[int]) -> str | None:
+def check_bot_games_complete(
+    job_id: str, games: Sequence[Mapping[str, Any]], maps: Sequence[int]
+) -> str | None:
     """Why a bot job's completed games aren't a full set, or None when they
     are: every map seed of the session from every one of BOT_SEATS seats,
     exactly once.
@@ -159,8 +161,10 @@ def check_bot_games_complete(job_id: str, games: Sequence[Mapping[str, Any]], ma
     expected = sorted((seed, seat) for seed in range(*maps) for seat in range(BOT_SEATS))
     played = sorted((row["seed"], row["seat"]) for row in games)
     if played != expected:
-        return (f"{job_id} completed {len(played)} games, not the {len(expected)} expected "
-                f"(every map from each of {BOT_SEATS} seats once)")
+        return (
+            f"{job_id} completed {len(played)} games, not the {len(expected)} expected "
+            f"(every map from each of {BOT_SEATS} seats once)"
+        )
     return None
 
 
@@ -288,7 +292,9 @@ def read_training_win_rates(metrics_path: Path) -> list[tuple[int, int, int]]:
 # ---------------------------------------------------------------------------
 
 
-def compare_jobs(baseline: Sequence[Mapping[str, Any]], candidate: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def compare_jobs(
+    baseline: Sequence[Mapping[str, Any]], candidate: Sequence[Mapping[str, Any]]
+) -> dict[str, Any]:
     """Candidate minus baseline win rate, map by map, with a 95% range.
 
     The four seats of one map share a board, so an easy or hard map moves all
@@ -328,8 +334,14 @@ def compare_jobs(baseline: Sequence[Mapping[str, Any]], candidate: Sequence[Mapp
     # Each map's win rate for each side: the average over its paired seats.
     base = np.array([np.mean([pair[0] for pair in by_map[seed]]) for seed in seeds])
     cand = np.array([np.mean([pair[1] for pair in by_map[seed]]) for seed in seeds])
-    result: dict[str, Any] = {"maps": len(seeds), "baseline_rate": None, "candidate_rate": None,
-                              "difference": None, "range": None, "strength_kept": None}
+    result: dict[str, Any] = {
+        "maps": len(seeds),
+        "baseline_rate": None,
+        "candidate_rate": None,
+        "difference": None,
+        "range": None,
+        "strength_kept": None,
+    }
     if not seeds:
         return result
     # One difference per map; their average is the overall difference.
@@ -341,8 +353,9 @@ def compare_jobs(baseline: Sequence[Mapping[str, Any]], candidate: Sequence[Mapp
     )
     # A range needs at least two maps to resample from.
     if len(seeds) >= 2:
-        result["range"] = list(bootstrap_range(differences, DEFAULT_RESAMPLES,
-                                               np.random.default_rng(BOOTSTRAP_SEED)))
+        result["range"] = list(
+            bootstrap_range(differences, DEFAULT_RESAMPLES, np.random.default_rng(BOOTSTRAP_SEED))
+        )
     if base.mean() > 0:
         result["strength_kept"] = float(cand.mean() / base.mean())
     return result
@@ -376,11 +389,15 @@ def answer_restricted_bot(compare: Mapping[str, Any]) -> str:
         return "Unclear: too few maps for a range."
     low, high = low_high
     if low > KEPT_ABOVE:
-        return ("The learner's moves aren't the obstacle, at least for this bot: the learner's problem is "
-                "finding good moves.")
+        return (
+            "The learner's moves aren't the obstacle, at least for this bot: the learner's problem is "
+            "finding good moves."
+        )
     if compare["difference"] <= LOST_AT_MOST and high < 0:
-        return ("The learner's moves are an obstacle. The single-limit comparisons show which; if it's the "
-                "ship count, letting the learner choose fleet size comes first.")
+        return (
+            "The learner's moves are an obstacle. The single-limit comparisons show which; if it's the "
+            "ship count, letting the learner choose fleet size comes first."
+        )
     return "Unclear. Confirm on fresh maps before deciding."
 
 
@@ -445,8 +462,11 @@ def analyze(out: Path) -> dict[str, Any]:
         failed or cancelled game, or a failed calibration. Empty when they
         all can; a job that just isn't done yet is not a problem here."""
 
-        problems = [f"{job_id} failed: {read_failure(out, jobs[job_id])}"
-                    for job_id in job_ids if states[job_id] == "failed"]
+        problems = [
+            f"{job_id} failed: {read_failure(out, jobs[job_id])}"
+            for job_id in job_ids
+            if states[job_id] == "failed"
+        ]
         rows = [bot_rows[job_id] for job_id in job_ids if job_id in bot_rows]
         problems += [f"{row['tester']} is incomplete" for row in rows if not row["complete"]]
         problems += [f"{row['tester']} failed calibration" for row in rows if row["calibration"] == "FAILED"]
@@ -464,8 +484,11 @@ def analyze(out: Path) -> dict[str, Any]:
         missing = [job_id for job_id in pair if job_id not in done and states[job_id] != "failed"]
         if not problems and not missing:
             games = {job_id: read_bot_games(out, jobs[job_id]) for job_id in pair}
-            problems = [problem for job_id in pair
-                        if (problem := check_bot_games_complete(job_id, games[job_id], analysis["maps"]))]
+            problems = [
+                problem
+                for job_id in pair
+                if (problem := check_bot_games_complete(job_id, games[job_id], analysis["maps"]))
+            ]
         if problems:
             entry["answer"] = f"Invalid evidence: {'; '.join(problems)}."
         elif missing:
@@ -491,9 +514,12 @@ def analyze(out: Path) -> dict[str, Any]:
         else:
             # Every step whose rate is not strictly below the one before it.
             rises = [dial["order"][i + 1] for i in range(len(rates) - 1) if not rates[i + 1] < rates[i]]
-            answer = ("Usable: the win rate falls at every step." if not rises
-                      else f"Not usable as it stands: the win rate doesn't fall at {', '.join(rises)}. "
-                           "The epsilon_* settings are the next thing to vary.")
+            answer = (
+                "Usable: the win rate falls at every step."
+                if not rises
+                else f"Not usable as it stands: the win rate doesn't fall at {', '.join(rises)}. "
+                "The epsilon_* settings are the next thing to vary."
+            )
         analysis["dial"].append({**dial, "win_rates": rates, "answer": answer})
 
     # Stage 5: each [[diagnose]] section (experiment 3): one row per job, and
@@ -509,9 +535,16 @@ def analyze(out: Path) -> dict[str, Any]:
                 folder = job_folder(out, job) / "diagnosis"
                 invalid = check_diagnosis_valid(folder, job.settings["opponent"], analysis["maps"])
                 rate = None if invalid else read_diagnosis_win_rate(folder / "report.json")
-            rows.append({"job": job.id, "opponent": job.settings["opponent_label"],
-                         "run": Path(job.settings["run_dir"]).name, "update": job.settings["update"],
-                         "win_rate": rate, "invalid": invalid})
+            rows.append(
+                {
+                    "job": job.id,
+                    "opponent": job.settings["opponent_label"],
+                    "run": Path(job.settings["run_dir"]).name,
+                    "update": job.settings["update"],
+                    "win_rate": rate,
+                    "invalid": invalid,
+                }
+            )
         section: dict[str, Any] = {"rows": rows, "answer": None}
         options = plan.answers.get(experiment)
         if options:
@@ -523,12 +556,20 @@ def analyze(out: Path) -> dict[str, Any]:
     for experiment in dict.fromkeys(job.experiment for job in plan.jobs if job.kind == "train"):
         group = [job for job in plan.jobs if job.experiment == experiment]
         options = plan.answers[experiment]
-        runs = [summarize_train_job(out, job, options["progress_against"]) if job.id in done
-                else {"job": job.id, "done": False, "opponent": job.settings["opponent_label"]} for job in group]
+        runs = [
+            summarize_train_job(out, job, options["progress_against"])
+            if job.id in done
+            else {"job": job.id, "done": False, "opponent": job.settings["opponent_label"]}
+            for job in group
+        ]
         analysis["train"][experiment] = {
             "runs": runs,
-            "answer": answer_training(runs, options["progress_min_runs"], options["progress_min_extra_wins"],
-                                      options["progress_against"]),
+            "answer": answer_training(
+                runs,
+                options["progress_min_runs"],
+                options["progress_min_extra_wins"],
+                options["progress_against"],
+            ),
         }
     return analysis
 
@@ -611,11 +652,13 @@ def summarize_train_job(out: Path, job: Job, against: str | None) -> dict[str, A
             label: read_diagnosis_win_rate(folder / "diagnoses" / f"{path.stem}__{label}" / "report.json")
             for label in job.settings["diagnose_against"]
         }
-        checkpoints.append({
-            "update": update,
-            "training_win_rate": sum(wins for wins, _games in window) / played if played else None,
-            "diagnosis_win_rates": diagnoses,
-        })
+        checkpoints.append(
+            {
+                "update": update,
+                "training_win_rate": sum(wins for wins, _games in window) / played if played else None,
+                "diagnosis_win_rates": diagnoses,
+            }
+        )
         previous = update
     # Rising: the last TREND_UPDATES updates win more often than the first.
     # A short run uses half its updates at each end instead (so the two ends
@@ -667,8 +710,14 @@ def measure_training_progress(folder: Path, job: Job, against: str | None) -> di
 
     final_update = job.settings["max_updates"]
     if against is None:
-        return {"against": None, "final_update": final_update, "start": None, "final": None,
-                "invalid": None, "extra_wins": None}
+        return {
+            "against": None,
+            "final_update": final_update,
+            "start": None,
+            "final": None,
+            "invalid": None,
+            "extra_wins": None,
+        }
     spec = job.settings["diagnose_against"][against]
     start_folder = folder / "diagnoses" / f"start__{against}"
     final_folder = folder / "diagnoses" / f"update-{final_update:06d}__{against}"
@@ -724,8 +773,9 @@ def check_diagnoses_comparable(start_folder: Path, final_folder: Path, opponent:
     return None
 
 
-def answer_training(runs: Sequence[Mapping[str, Any]], min_runs: int, min_extra_wins: int | None,
-                    against: str | None) -> str:
+def answer_training(
+    runs: Sequence[Mapping[str, Any]], min_runs: int, min_extra_wins: int | None, against: str | None
+) -> str:
     """Experiment 4's answer. Training made progress if, for some training
     opponent, the final checkpoint won at least min_extra_wins more games
     than its starting checkpoint against the ``against`` opponent (the
@@ -763,13 +813,20 @@ def answer_training(runs: Sequence[Mapping[str, Any]], min_runs: int, min_extra_
     """
 
     if min_extra_wins is None:
-        return ("Unavailable: this session was made before progress_min_extra_wins existed, so there is no "
-                "progress threshold to judge its training by.")
+        return (
+            "Unavailable: this session was made before progress_min_extra_wins existed, so there is no "
+            "progress threshold to judge its training by."
+        )
     if against is None:
-        return ("Unavailable: diagnose_against has several labels and no progress_against names the one to "
-                "judge training against.")
-    invalid = [f"{run['job']} ({run['progress']['invalid']})" for run in runs
-               if run["done"] and run["progress"]["invalid"]]
+        return (
+            "Unavailable: diagnose_against has several labels and no progress_against names the one to "
+            "judge training against."
+        )
+    invalid = [
+        f"{run['job']} ({run['progress']['invalid']})"
+        for run in runs
+        if run["done"] and run["progress"]["invalid"]
+    ]
     if invalid:
         return f"Invalid evidence: the start and final diagnoses can't be compared for {'; '.join(invalid)}."
     pending = [run["job"] for run in runs if not run["done"] or run["progress"]["extra_wins"] is None]
@@ -788,9 +845,11 @@ def answer_training(runs: Sequence[Mapping[str, Any]], min_runs: int, min_extra_
         }
     for opponent, count in counts.items():
         if count["progressed"] >= min_runs:
-            return (f"Observed progress: after training against {opponent}, the final checkpoint won at least "
-                    f"{min_extra_wins} more games against {against} than its starting checkpoint in "
-                    f"{count['progressed']} of {count['runs']} runs. The next step lowers epsilon towards 0.")
+            return (
+                f"Observed progress: after training against {opponent}, the final checkpoint won at least "
+                f"{min_extra_wins} more games against {against} than its starting checkpoint in "
+                f"{count['progressed']} of {count['runs']} runs. The next step lowers epsilon towards 0."
+            )
     # Example: "v2-eps0.75: 1 of 3 runs gained 4 wins against v2, training
     # rose in 2 of 3".
     summary = "; ".join(
@@ -800,11 +859,15 @@ def answer_training(runs: Sequence[Mapping[str, Any]], min_runs: int, min_extra_
     )
     for opponent, count in counts.items():
         if count["rose"] >= min_runs:
-            return (f"Partial: training wins rose against {opponent}, but fewer than {min_runs} runs gained "
-                    f"{min_extra_wins} wins against {against} ({summary}). Use experiment 1's answer to choose "
-                    "between widening the learner's moves and a smaller epsilon step.")
-    return (f"Not working: training wins didn't rise either ({summary}). Experiment 1 says whether the "
-            "learner's moves or the training method are to blame.")
+            return (
+                f"Partial: training wins rose against {opponent}, but fewer than {min_runs} runs gained "
+                f"{min_extra_wins} wins against {against} ({summary}). Use experiment 1's answer to choose "
+                "between widening the learner's moves and a smaller epsilon step."
+            )
+    return (
+        f"Not working: training wins didn't rise either ({summary}). Experiment 1 says whether the "
+        "learner's moves or the training method are to blame."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -826,8 +889,11 @@ def render_markdown(analysis: Mapping[str, Any]) -> str:
     lines = [f"# Analysis: {analysis['session']}", ""]
     start, end = analysis["maps"]
     states = list(analysis["jobs"].values())
-    lines.append(f"Maps {start:,} to {end - 1:,}, every seat. Jobs: "
-                 + ", ".join(f"{states.count(s)} {s}" for s in sorted(set(states))) + ".")
+    lines.append(
+        f"Maps {start:,} to {end - 1:,}, every seat. Jobs: "
+        + ", ".join(f"{states.count(s)} {s}" for s in sorted(set(states)))
+        + "."
+    )
     fingerprint = analysis["fingerprint"]
     if fingerprint is None:
         lines.append("Code: provenance unknown (this session was made before fingerprints were recorded).")
@@ -835,18 +901,23 @@ def render_markdown(analysis: Mapping[str, Any]) -> str:
         code = fingerprint["code"]
         # The first 12 characters of the hash are enough to tell sessions
         # apart by eye; session.json keeps the whole hash.
-        lines.append(f"Code: source `{code['source_sha256'][:12]}`, {code.get('go')}, Python {code.get('python')}, "
-                     f"Torch {code.get('torch')}, NumPy {code.get('numpy')}; "
-                     f"{len(fingerprint['inputs'])} input files hashed.")
+        lines.append(
+            f"Code: source `{code['source_sha256'][:12]}`, {code.get('go')}, Python {code.get('python')}, "
+            f"Torch {code.get('torch')}, NumPy {code.get('numpy')}; "
+            f"{len(fingerprint['inputs'])} input files hashed."
+        )
     lines.append("")
 
     # One table per [[botcheck]] section, one row per tester. "off" in the
     # decode column means the check wasn't asked for that tester.
     for experiment, section in analysis["botcheck"].items():
-        lines += [f"## {experiment}", "",
-                  "| Tester | Games | Wins | Win rate | Eliminated | Median finish | Aim failure rate | "
-                  "Fallback share | Random moves/game | Decode-checked launches | Calibration |",
-                  "|---|---|---|---|---|---|---|---|---|---|---|"]
+        lines += [
+            f"## {experiment}",
+            "",
+            "| Tester | Games | Wins | Win rate | Eliminated | Median finish | Aim failure rate | "
+            "Fallback share | Random moves/game | Decode-checked launches | Calibration |",
+            "|---|---|---|---|---|---|---|---|---|---|---|",
+        ]
         for row in section["testers"]:
             checked = row["decode_checked_launches"] if row["check_decode"] else "off"
             random_moves = row["random_moves_per_game"]
@@ -854,7 +925,8 @@ def render_markdown(analysis: Mapping[str, Any]) -> str:
             lines.append(
                 f"| {row['tester']} | {row['completed']}/{row['planned']} | {row['wins']} | {format_percent(row['win_rate'])} "
                 f"| {row['eliminated']} | {row['median_finish_turn']} | {format_percent(row['aim_failure_rate'])} "
-                f"| {format_percent(row['fallback_rate'])} | {random_text} | {checked} | {row['calibration']} |")
+                f"| {format_percent(row['fallback_rate'])} | {random_text} | {checked} | {row['calibration']} |"
+            )
         for job_id, error in section["failed"].items():
             lines.append(f"| {job_id.split('/', 1)[1]} | failed: {error} | | | | | | | | | |")
         for job_id in section["not_done"]:
@@ -868,10 +940,14 @@ def render_markdown(analysis: Mapping[str, Any]) -> str:
 
     # All comparisons in one table, then each answer under it.
     if analysis["compare"]:
-        lines += ["## Comparisons", "",
-                  "Candidate minus baseline win rate, map by map; the range is the middle 95% over resampled maps.", "",
-                  "| Question | Baseline | Candidate | Difference | 95% range | Strength kept |",
-                  "|---|---|---|---|---|---|"]
+        lines += [
+            "## Comparisons",
+            "",
+            "Candidate minus baseline win rate, map by map; the range is the middle 95% over resampled maps.",
+            "",
+            "| Question | Baseline | Candidate | Difference | 95% range | Strength kept |",
+            "|---|---|---|---|---|---|",
+        ]
         for entry in analysis["compare"]:
             result = entry["result"]
             if result is None:
@@ -884,7 +960,8 @@ def render_markdown(analysis: Mapping[str, Any]) -> str:
             span_text = f"{format_points(span[0])} to {format_points(span[1])}" if span else "undefined"
             lines.append(
                 f"| {entry['question']} | {format_percent(result['baseline_rate'])} | {format_percent(result['candidate_rate'])} "
-                f"| {format_points(result['difference'])} | {span_text} | {format_percent(result['strength_kept'])} |")
+                f"| {format_points(result['difference'])} | {span_text} | {format_percent(result['strength_kept'])} |"
+            )
         for entry in analysis["compare"]:
             if entry.get("answer"):
                 lines += ["", f"**Answer ({entry['question']}):** {entry['answer']}"]
@@ -893,7 +970,9 @@ def render_markdown(analysis: Mapping[str, Any]) -> str:
     # Each dial: its steps in order with their win rates, then the answer.
     for dial in analysis["dial"]:
         lines += [f"## Dial: {dial['name']}", "", "| Step | Win rate |", "|---|---|"]
-        lines += [f"| {job_id} | {format_percent(rate)} |" for job_id, rate in zip(dial["order"], dial["win_rates"])]
+        lines += [
+            f"| {job_id} | {format_percent(rate)} |" for job_id, rate in zip(dial["order"], dial["win_rates"])
+        ]
         lines += ["", f"**Answer:** {dial['answer']}", ""]
 
     # Each [[diagnose]] section as a grid: one row per opponent, one column
@@ -901,15 +980,24 @@ def render_markdown(analysis: Mapping[str, Any]) -> str:
     # line.
     for experiment, section in analysis["diagnose"].items():
         runs = list(dict.fromkeys((row["run"], row["update"]) for row in section["rows"]))
-        lines += [f"## {experiment}", "",
-                  "| Opponent | " + " | ".join(f"{run} u{update}" for run, update in runs) + " |",
-                  "|---|" + "---|" * len(runs)]
+        lines += [
+            f"## {experiment}",
+            "",
+            "| Opponent | " + " | ".join(f"{run} u{update}" for run, update in runs) + " |",
+            "|---|" + "---|" * len(runs),
+        ]
         for opponent in dict.fromkeys(row["opponent"] for row in section["rows"]):
             # For each column, the one row with this opponent and that
             # (run, update).
             # An invalid report shows "invalid" rather than a win rate.
-            cells = [next("invalid" if r["invalid"] else format_percent(r["win_rate"]) for r in section["rows"]
-                          if r["opponent"] == opponent and (r["run"], r["update"]) == run) for run in runs]
+            cells = [
+                next(
+                    "invalid" if r["invalid"] else format_percent(r["win_rate"])
+                    for r in section["rows"]
+                    if r["opponent"] == opponent and (r["run"], r["update"]) == run
+                )
+                for run in runs
+            ]
             lines.append(f"| {opponent} | " + " | ".join(cells) + " |")
         if section["answer"]:
             lines += ["", f"**Answer:** {section['answer']}"]
@@ -930,23 +1018,37 @@ def render_markdown(analysis: Mapping[str, Any]) -> str:
             elif progress["invalid"]:
                 versus = f"Against {progress['against']}: invalid evidence ({progress['invalid']})."
             elif progress["extra_wins"] is None:
-                versus = (f"Against {progress['against']}: pending (no start or update-{progress['final_update']} "
-                          "diagnosis to compare).")
+                versus = (
+                    f"Against {progress['against']}: pending (no start or update-{progress['final_update']} "
+                    "diagnosis to compare)."
+                )
             else:
                 start, final = progress["start"], progress["final"]
-                versus = (f"Against {progress['against']}: start {start['wins']}/{start['games']} wins, "
-                          f"update {progress['final_update']} {final['wins']}/{final['games']} "
-                          f"({progress['extra_wins']:+d}).")
-            lines += [f"**{run['opponent']} from {run['start']}:** training win rate "
-                      f"{format_percent(run['first_training_win_rate'])} at the start, "
-                      f"{format_percent(run['last_training_win_rate'])} at the end.", "", versus, "",
-                      "| Checkpoint | Training win rate since the previous one | "
-                      + " | ".join(f"Against {label}" for label in labels) + " |",
-                      "|---|---|" + "---|" * len(labels)]
+                versus = (
+                    f"Against {progress['against']}: start {start['wins']}/{start['games']} wins, "
+                    f"update {progress['final_update']} {final['wins']}/{final['games']} "
+                    f"({progress['extra_wins']:+d})."
+                )
+            lines += [
+                f"**{run['opponent']} from {run['start']}:** training win rate "
+                f"{format_percent(run['first_training_win_rate'])} at the start, "
+                f"{format_percent(run['last_training_win_rate'])} at the end.",
+                "",
+                versus,
+                "",
+                "| Checkpoint | Training win rate since the previous one | "
+                + " | ".join(f"Against {label}" for label in labels)
+                + " |",
+                "|---|---|" + "---|" * len(labels),
+            ]
             for checkpoint in run["checkpoints"]:
-                lines.append(f"| {checkpoint['update']} | {format_percent(checkpoint['training_win_rate'])} | "
-                             + " | ".join(format_diagnosis_cell(checkpoint["diagnosis_win_rates"][label]) for label in labels)
-                             + " |")
+                lines.append(
+                    f"| {checkpoint['update']} | {format_percent(checkpoint['training_win_rate'])} | "
+                    + " | ".join(
+                        format_diagnosis_cell(checkpoint["diagnosis_win_rates"][label]) for label in labels
+                    )
+                    + " |"
+                )
             lines.append("")
         lines += [f"**Answer:** {section['answer']}", ""]
     return "\n".join(lines)

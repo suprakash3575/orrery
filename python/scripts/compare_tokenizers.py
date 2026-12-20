@@ -29,7 +29,7 @@ import sys
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from orrery.llm.models import Models
 from orrery.llm.sequence import TrainingSequence, build_training_sequence
@@ -79,16 +79,16 @@ class Comparison:
     """How one tokenizer compares with the reference (the 0.6B one)."""
 
     # repo and revision name the tokenizer compared.
-    repo: Optional[str]
-    revision: Optional[str]
+    repo: str | None
+    revision: str | None
     # end_token is the tokenizer's end token as text, and end_token_id its
     # ID. Both are None if the tokenizer has no end token.
-    end_token: Optional[str]
-    end_token_id: Optional[int]
+    end_token: str | None
+    end_token_id: int | None
     # same_end_token is True if end_token_id equals the reference's.
-    same_end_token: Optional[bool]
+    same_end_token: bool | None
     # examples is how many examples were compared.
-    examples: Optional[int]
+    examples: int | None
     # differing names every example whose training sequence differs from the
     # reference's, in the order the examples were read. Empty when the end
     # tokens differ, because then no sequence is built (see compare).

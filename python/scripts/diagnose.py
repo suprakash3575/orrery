@@ -54,14 +54,14 @@ helped; its report records a weights fingerprint so rebuilds can be compared.
 from __future__ import annotations
 
 import argparse
-from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
 import csv
-from dataclasses import dataclass
 import json
 import math
-from pathlib import Path
 import sys
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -84,7 +84,6 @@ from orrery.jsonio import read_json_object
 from orrery.protocol import PLAYER_FEATURE_SHIPS, SHIP_SCALE
 from orrery.train import initial_policy
 from scripts.validate_checkpoint import load_run_checkpoint, validation_seed_prefix
-
 
 # The report's name for a never-trained model rebuilt from a run's learner
 # seed. "Reconstructed" because no update-0 checkpoint was ever saved: the
@@ -158,9 +157,7 @@ def training_history(rows: Sequence[Mapping[str, str]]) -> list[dict[str, float]
         if games:
             values["win_rate"] = values["wins"] / games
             length = values["mean_episode_length"]
-            values["launches_per_turn"] = (
-                values["launches_per_episode"] / length if length > 0 else math.nan
-            )
+            values["launches_per_turn"] = values["launches_per_episode"] / length if length > 0 else math.nan
         else:
             for column in GAME_COLUMNS:
                 values[column] = math.nan
@@ -203,9 +200,7 @@ def training_totals(history: Sequence[Mapping[str, float]], kl_warning: float) -
         "losses": sum(row["losses"] for row in history),
         "draws": sum(row["draws"] for row in history),
         "win_rate": wins / games if games else math.nan,
-        "kl_warning_updates": [
-            int(row["update"]) for row in history if row["approximate_kl"] > kl_warning
-        ],
+        "kl_warning_updates": [int(row["update"]) for row in history if row["approximate_kl"] > kl_warning],
     }
 
 
@@ -508,9 +503,7 @@ def turns_without_productive_body(game: GameDiagnosis) -> tuple[int, int]:
     still counts as productive: the body keeps producing ships.
     """
 
-    without = sum(
-        1 for summary in game.summaries if summary.planets[0] == 0 and summary.comets[0] == 0
-    )
+    without = sum(1 for summary in game.summaries if summary.planets[0] == 0 and summary.comets[0] == 0)
     return without, len(game.summaries)
 
 
@@ -621,9 +614,7 @@ def value_error_by_turn(
                 "decisions": len(errors[bucket]),
                 "mean_absolute_error": sum(errors[bucket]) / len(errors[bucket]),
                 "mean_value": sum(values[bucket]) / len(values[bucket]),
-                "sign_agreement": (
-                    sum(bucket_signs) / len(bucket_signs) if bucket_signs else math.nan
-                ),
+                "sign_agreement": (sum(bucket_signs) / len(bucket_signs) if bucket_signs else math.nan),
             }
         )
     return rows
@@ -675,9 +666,7 @@ def trace_lines(game: GameDiagnosis, gamma: float) -> list[str]:
                 }
             )
         )
-    lines.append(
-        json.dumps({**board(game.final), "final": True, "result": outcome_name(game.reward)})
-    )
+    lines.append(json.dumps({**board(game.final), "final": True, "result": outcome_name(game.reward)}))
     return lines
 
 
@@ -1050,15 +1039,14 @@ def _games_markdown(
         "These separate stronger play from surviving longer: a learner whose fleets",
         "drift on after its planets are gone has a long game but no territory.",
         "Every game's values, by map seed and seat, are in [games.csv](games.csv);",
-        "an empty cell there means \"not reached\".",
+        'an empty cell there means "not reached".',
         "",
         "| Measure | Value |",
         "| --- | ---: |",
         f"| Games (wins / draws / losses) | {measured['games']} "
         f"({measured['wins']} / {measured['draws']} / {measured['losses']}) |",
         f"| Mean most planets held at once | {measured['mean_most_planets']:.2f} |",
-        f"| Games that held two planets at once | {measured['reached_two_planets']} "
-        f"of {measured['games']} |",
+        f"| Games that held two planets at once | {measured['reached_two_planets']} of {measured['games']} |",
         "| Mean share of action turns with no planet or comet | "
         + ("n/a" if share is None else f"{share:.1%}")
         + f" (over {measured['games_with_action_turns']} games) |",
@@ -1182,9 +1170,7 @@ def _game_from_outcome(outcome: EvaluationOutcome, recorder: TurnRecorder) -> Ga
         )
     final = recorder.finals.get((outcome.seed, outcome.seat))
     if final is None or final.turn != outcome.turns:
-        raise ValueError(
-            f"seed {outcome.seed} seat {outcome.seat}: no final board at turn {outcome.turns}"
-        )
+        raise ValueError(f"seed {outcome.seed} seat {outcome.seat}: no final board at turn {outcome.turns}")
     return GameDiagnosis(
         outcome.seed,
         outcome.seat,
@@ -1281,9 +1267,7 @@ def diagnose_games(
     if checkpoint is None:
         if run is None:
             raise ValueError("the untrained baseline is rebuilt from a run directory")
-        config = run_config_from_mapping(
-            read_json_object(run / "run-config.json", "run configuration")
-        )
+        config = run_config_from_mapping(read_json_object(run / "run-config.json", "run configuration"))
         policy = initial_policy(config.learner_seed).to(dtype=torch.float32).eval()
         model: dict[str, Any] = {
             "model": UNTRAINED_BASELINE,
@@ -1359,9 +1343,7 @@ def diagnose_games(
     traces = out / "traces"
     traces.mkdir(parents=True)
     for game in non_wins + wins:
-        (traces / f"{game_label(game)}.ndjson").write_text(
-            "\n".join(trace_lines(game, config.gamma)) + "\n"
-        )
+        (traces / f"{game_label(game)}.ndjson").write_text("\n".join(trace_lines(game, config.gamma)) + "\n")
 
     # Measurements for every game, not only the traced ones, keyed by map seed
     # and seat so two reports can later be compared game by game and map by
@@ -1449,8 +1431,15 @@ def diagnose(
         **{
             key: config[key]
             for key in (
-                "contract", "players", "generator_version", "training_opponent", "learner_seed",
-                "gamma", "clip_epsilon", "approximate_kl_warning", "max_gradient_norm",
+                "contract",
+                "players",
+                "generator_version",
+                "training_opponent",
+                "learner_seed",
+                "gamma",
+                "clip_epsilon",
+                "approximate_kl_warning",
+                "max_gradient_norm",
             )
         },
     }

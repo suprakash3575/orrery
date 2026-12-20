@@ -14,22 +14,21 @@ PPO update consumes ``64 * 512 = 32,768`` training environment steps.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Iterator
+import math
+import random
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
-import math
+from datetime import UTC, datetime
 from pathlib import Path
-import random
 from time import monotonic
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 import numpy as np
 import torch
 from torch import nn
 
 from .archive import freeze_passing_checkpoint
-from .config import RunConfig, SeedRange, load_run_config
 from .checkpoint import (
     ActiveEpisodeAudit,
     CheckpointState,
@@ -39,9 +38,9 @@ from .checkpoint import (
     restore_random_states,
     save_checkpoint,
 )
+from .config import RunConfig, load_run_config
 from .env_client import OBSERVATION_DIMENSIONS, EnvClient, Episode
 from .evaluation_context import configure_cuda_workspace
-from .protocol import PLAYER_FEATURE_SHIPS, SHIP_SCALE
 from .evaluator import (
     EvaluationResult,
     ValidationProgress,
@@ -67,8 +66,8 @@ from .profiling import (
     profile_phase,
     update_timing,
 )
+from .protocol import PLAYER_FEATURE_SHIPS, SHIP_SCALE
 from .rollout import CollectedRollout, RolloutBatch, collect_rollout
-
 
 # The default starts Go from source. EnvClient runs it from the repository root,
 # so callers do not need to build or locate a separate executable first.
@@ -240,17 +239,22 @@ class EpisodeMetricTracker:
         # the number of real launch decisions and how many chose no launch.
         # One `.cpu()` waits for the complete integer payload, and `.tolist()`
         # then turns the CPU tensor into ordinary Python values for the loop.
-        integer_payload = torch.cat(
-            (
-                integer_rows.reshape(-1),
-                torch.stack(
-                    (
-                        launchable.sum(),
-                        (launchable & ~launched).sum(),
-                    )
-                ),
+        integer_payload = (
+            torch.cat(
+                (
+                    integer_rows.reshape(-1),
+                    torch.stack(
+                        (
+                            launchable.sum(),
+                            (launchable & ~launched).sum(),
+                        )
+                    ),
+                )
             )
-        ).detach().cpu().tolist()
+            .detach()
+            .cpu()
+            .tolist()
+        )
         decision_count = int(integer_payload[-2])
         no_launch_count = int(integer_payload[-1])
 
@@ -270,14 +274,19 @@ class EpisodeMetricTracker:
         # This second `.cpu()` is the only other GPU wait needed by the metric
         # tracker. The loop below reads plain Python lists.
         player_ships = rollout.next_observations.players[:, :, PLAYER_FEATURE_SHIPS]
-        float_rows = torch.stack(
-            (
-                rollout.rewards,
-                player_ships[:, 0],
-                player_ships[:, 1:].amax(dim=1),
-            ),
-            dim=1,
-        ).detach().cpu().tolist()
+        float_rows = (
+            torch.stack(
+                (
+                    rollout.rewards,
+                    player_ships[:, 0],
+                    player_ships[:, 1:].amax(dim=1),
+                ),
+                dim=1,
+            )
+            .detach()
+            .cpu()
+            .tolist()
+        )
 
         # These lists collect only games that terminate in this rollout. Their
         # means are zero when no episode finishes; ongoing games remain tracked.
@@ -669,9 +678,7 @@ def run_training(
     device = _training_device(config.device)
     profiler = PhaseProfiler(device) if profile else None
     frozen_archive_root = (
-        Path(archive_root)
-        if archive_root is not None
-        else REPOSITORY_ROOT / "runs" / "archive"
+        Path(archive_root) if archive_root is not None else REPOSITORY_ROOT / "runs" / "archive"
     )
 
     # Step 2: build the untrained policy, its optimizer, and the generators.
@@ -707,11 +714,7 @@ def run_training(
     # A starting checkpoint swaps in another run's trained weights now, before
     # the run directory exists, so an incompatible or corrupt checkpoint
     # leaves no half-created run behind.
-    parent = (
-        _load_starting_weights(config, init_checkpoint, policy)
-        if init_checkpoint is not None
-        else None
-    )
+    parent = _load_starting_weights(config, init_checkpoint, policy) if init_checkpoint is not None else None
 
     # Step 3: create the run directory, or check it and restore the learner
     # from the resume checkpoint; then restore the counters and open the logs.
@@ -757,15 +760,9 @@ def run_training(
         max_updates=max_updates,
     )
     next_validation_step = (
-        checkpoint.next_validation_step
-        if checkpoint is not None
-        else config.pipeline_gate_every_steps
+        checkpoint.next_validation_step if checkpoint is not None else config.pipeline_gate_every_steps
     )
-    validation_history = (
-        _validation_history(checkpoint.validation_state)
-        if checkpoint is not None
-        else []
-    )
+    validation_history = _validation_history(checkpoint.validation_state) if checkpoint is not None else []
     saved_checkpoints: dict[int, tuple[Path, str]] = {}
     if resume is not None:
         saved_checkpoints[completed_updates] = (resume.path, resume.fingerprint)
@@ -930,9 +927,7 @@ def run_training(
         _save_checkpoint(run, state, purpose="stopped")
         timer.finish(final_checkpoint_seconds=timing_clock() - final_checkpoint_started)
 
-    return TrainingResult(
-        destination, state.environment_steps, state.completed_updates, state.reason
-    )
+    return TrainingResult(destination, state.environment_steps, state.completed_updates, state.reason)
 
 
 # ---------------------------------------------------------------------------
@@ -1355,9 +1350,7 @@ def _validate_and_decide(
         else:
             validation_boundary = state.environment_steps
 
-        gate_passed = _run_and_record_validation(
-            run, state, timer, validation_phase, validation_boundary
-        )
+        gate_passed = _run_and_record_validation(run, state, timer, validation_phase, validation_boundary)
         if gate_passed and validation_phase.gate_name == PIPELINE_GATE:
             # The next update keeps the same learner state but uses the
             # cumulative ceiling and heuristic validation gate.
@@ -1370,9 +1363,7 @@ def _validate_and_decide(
         and run.review_reason
         and not state.review_recorded
     ):
-        _write_review(
-            run.destination, state.environment_steps, state.completed_updates, run.review_reason
-        )
+        _write_review(run.destination, state.environment_steps, state.completed_updates, run.review_reason)
         state.review_recorded = True
 
     # Prepare timing only after this update's scheduled checkpoint,
@@ -1460,9 +1451,7 @@ def _open_run_directory(
     # boundary only after another update, not the saved weights. Refuse it
     # here, before Go starts or any file is written.
     if checkpoint.environment_steps >= checkpoint.next_validation_step:
-        raise ValueError(
-            "checkpoint has an overdue validation boundary; start a new run"
-        )
+        raise ValueError("checkpoint has an overdue validation boundary; start a new run")
     # load_checkpoint has already hashed every byte. Read its verified
     # sidecar value for audit records instead of hashing the file again.
     checkpoint_fingerprint = recorded_checkpoint_fingerprint(checkpoint_path)
@@ -1499,18 +1488,14 @@ def _open_metric_logs(
     logger = CSVMetricLogger(destination / "metrics.csv")
     timing_logger = CSVTimingLogger(destination / "timings.csv")
     if resumed and max_updates is not None and max_updates <= completed_updates:
-        raise ValueError(
-            "max_updates must be greater than the checkpoint's completed updates"
-        )
+        raise ValueError("max_updates must be greater than the checkpoint's completed updates")
     if logger.last_update != completed_updates:
         raise ValueError(
-            f"metrics end at update {logger.last_update}, "
-            f"but checkpoint is update {completed_updates}"
+            f"metrics end at update {logger.last_update}, but checkpoint is update {completed_updates}"
         )
     if timing_logger.last_update > completed_updates:
         raise ValueError(
-            f"timings end at update {timing_logger.last_update}, "
-            f"after checkpoint update {completed_updates}"
+            f"timings end at update {timing_logger.last_update}, after checkpoint update {completed_updates}"
         )
     return logger, timing_logger
 
@@ -1528,16 +1513,14 @@ def _restored_phase(
     """
 
     pipeline_previously_passed = any(
-        record.get("passed") is True
-        and record.get("gate", PIPELINE_GATE) == PIPELINE_GATE
+        record.get("passed") is True and record.get("gate", PIPELINE_GATE) == PIPELINE_GATE
         for record in validation_history
     )
     previous_passing_release = next(
         (
             record
             for record in reversed(validation_history)
-            if record.get("passed") is True
-            and record.get("gate") == RELEASE_READINESS_GATE
+            if record.get("passed") is True and record.get("gate") == RELEASE_READINESS_GATE
         ),
         None,
     )
@@ -1578,9 +1561,7 @@ def _require_review_reason(
         and not pipeline_previously_passed
         and not review_reason
     ):
-        raise ValueError(
-            "resuming at or beyond the review boundary requires --review-reason"
-        )
+        raise ValueError("resuming at or beyond the review boundary requires --review-reason")
 
 
 def _create_training_environment(
@@ -1833,9 +1814,7 @@ def _run_and_record_validation(
     # Rotated validation can take noticeable time. Announce the complete
     # sample before starting so a quiet console is not mistaken for a stall.
     print(
-        f"{phase.progress_label} progress: "
-        f"boundary={validation_boundary} "
-        f"playing={phase.game_count} games",
+        f"{phase.progress_label} progress: boundary={validation_boundary} playing={phase.game_count} games",
         flush=True,
     )
     with timer.validating():
@@ -1857,8 +1836,7 @@ def _run_and_record_validation(
 
     state.validation_history.append(record)
     resumed_update = (
-        run.resume is not None
-        and state.completed_updates == run.resume.checkpoint.completed_updates
+        run.resume is not None and state.completed_updates == run.resume.checkpoint.completed_updates
     )
     with timer.checkpointing():
         checkpoint_path, fingerprint = _save_checkpoint(
@@ -1928,11 +1906,7 @@ def _last_validation_boundary(
     if last_gate is None or last_gate.get("training_environment_steps") != environment_steps:
         return False, environment_steps
     recorded_boundary = last_gate.get("validation_boundary")
-    if (
-        isinstance(recorded_boundary, bool)
-        or not isinstance(recorded_boundary, int)
-        or recorded_boundary < 0
-    ):
+    if isinstance(recorded_boundary, bool) or not isinstance(recorded_boundary, int) or recorded_boundary < 0:
         raise ValueError("validation history has an invalid validation boundary")
     return True, recorded_boundary
 
@@ -1981,9 +1955,7 @@ def _collect_and_update(
     # the authoritative rules. Stop before those transitions can update weights.
     illegal_action_count = environment.error_count - errors_before
     if illegal_action_count != 0:
-        raise RuntimeError(
-            f"rollout contained {illegal_action_count} rejected actions"
-        )
+        raise RuntimeError(f"rollout contained {illegal_action_count} rejected actions")
 
     # PPO normalizes all rollout advantages once, shuffles transitions
     # into minibatches for every epoch, calculates actor and critic
@@ -2068,9 +2040,7 @@ def _restore_training_checkpoint(
     """
 
     if checkpoint.environment_steps != checkpoint.completed_updates * config.batch_size:
-        raise ValueError(
-            "checkpoint environment steps do not match its completed PPO updates"
-        )
+        raise ValueError("checkpoint environment steps do not match its completed PPO updates")
     expected_schedule = asdict(schedule_values(config, checkpoint.environment_steps))
     if dict(checkpoint.schedule_state) != expected_schedule:
         raise ValueError("checkpoint schedule state does not match its step counter")
@@ -2083,17 +2053,10 @@ def _restore_training_checkpoint(
     }
     missing_random_states = required_random_states - checkpoint.random_states.keys()
     if missing_random_states:
-        raise ValueError(
-            "checkpoint random states missing "
-            f"{sorted(missing_random_states)}"
-        )
-    environment_ids = tuple(
-        episode.environment_id for episode in checkpoint.active_episodes
-    )
+        raise ValueError(f"checkpoint random states missing {sorted(missing_random_states)}")
+    environment_ids = tuple(episode.environment_id for episode in checkpoint.active_episodes)
     if environment_ids != tuple(range(config.environment_count)):
-        raise ValueError(
-            "checkpoint active episodes must contain every environment exactly once"
-        )
+        raise ValueError("checkpoint active episodes must contain every environment exactly once")
     abandoned_metric_state = _abandoned_metric_state(
         checkpoint.metric_state,
         environment_ids,
@@ -2185,9 +2148,7 @@ def _validate_resumed_environment(
                 )
 
     if current.get("cursor") != cursor:
-        raise ValueError(
-            f"resumed environment cursor is {current.get('cursor')}, want {cursor}"
-        )
+        raise ValueError(f"resumed environment cursor is {current.get('cursor')}, want {cursor}")
     keys = {
         "v",
         "engine",
@@ -2204,9 +2165,7 @@ def _validate_resumed_environment(
         if saved.get(key) != current.get(key)
     }
     if mismatches:
-        raise ValueError(
-            f"resumed Go environment does not match checkpoint metadata: {mismatches}"
-        )
+        raise ValueError(f"resumed Go environment does not match checkpoint metadata: {mismatches}")
 
 
 def _record_resume(
@@ -2250,12 +2209,8 @@ def _record_resume(
         "review_reason": review_reason,
         "engine": engine,
         "allow_development_engine": allow_development_engine,
-        "abandoned_episodes": [
-            asdict(episode) for episode in checkpoint.active_episodes
-        ],
-        "abandoned_metric_state": {
-            name: dict(values) for name, values in abandoned_metric_state.items()
-        },
+        "abandoned_episodes": [asdict(episode) for episode in checkpoint.active_episodes],
+        "abandoned_metric_state": {name: dict(values) for name, values in abandoned_metric_state.items()},
     }
     write_json_atomic(audit_path, record)
     resumes.append(
@@ -2482,9 +2437,7 @@ def _save_training_checkpoint(
         revision = 1
         while True:
             candidate = (
-                run_directory
-                / "checkpoints"
-                / f"update-{completed_updates:06d}-state-{revision:03d}.pt"
+                run_directory / "checkpoints" / f"update-{completed_updates:06d}-state-{revision:03d}.pt"
             )
             if not candidate.exists():
                 path = candidate
@@ -2756,15 +2709,10 @@ def _load_starting_weights(
     # architecture is refused before any run directory exists.
     parent = load_checkpoint(source, expected_model_state=policy.state_dict())
     mismatched = [
-        name
-        for name in _STARTING_CHECKPOINT_FIELDS
-        if getattr(parent.config, name) != getattr(config, name)
+        name for name in _STARTING_CHECKPOINT_FIELDS if getattr(parent.config, name) != getattr(config, name)
     ]
     if mismatched:
-        raise ValueError(
-            "starting checkpoint does not match this run: "
-            f"{', '.join(mismatched)} differ"
-        )
+        raise ValueError(f"starting checkpoint does not match this run: {', '.join(mismatched)} differ")
     # The saved tensors are on the CPU; load_state_dict copies them onto the
     # policy's device.
     policy.load_state_dict(parent.model_state)
@@ -2792,9 +2740,7 @@ def _prepare_resume_directory(
     try:
         checkpoint.resolve().relative_to(expected_checkpoint_directory)
     except ValueError as error:
-        raise ValueError(
-            "resume checkpoint must be inside the run's checkpoints directory"
-        ) from error
+        raise ValueError("resume checkpoint must be inside the run's checkpoints directory") from error
 
     recorded_config = read_json_object(
         destination / "run-config.json",
@@ -2812,8 +2758,7 @@ def _prepare_resume_directory(
         raise ValueError("run manifest checkpoints must be a list")
     checkpoint_name = str(checkpoint.resolve().relative_to(destination.resolve()))
     if not any(
-        isinstance(record, Mapping) and record.get("file") == checkpoint_name
-        for record in checkpoints
+        isinstance(record, Mapping) and record.get("file") == checkpoint_name for record in checkpoints
     ):
         raise ValueError("resume checkpoint is not recorded in the run manifest")
     return destination
@@ -2826,7 +2771,7 @@ def _default_run_directory() -> Path:
     daylight-saving or timezone ambiguity in artifact names.
     """
 
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
     return REPOSITORY_ROOT / "runs" / timestamp
 
 
@@ -2895,9 +2840,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     run_directory = arguments.run_dir
     if run_directory is None:
         run_directory = (
-            arguments.resume.parent.parent
-            if arguments.resume is not None
-            else _default_run_directory()
+            arguments.resume.parent.parent if arguments.resume is not None else _default_run_directory()
         )
     result = run_training(
         config,

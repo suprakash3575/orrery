@@ -2,17 +2,16 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from io import BytesIO
 from itertools import count
 from pathlib import Path
-import subprocess
-import sys
 
 import numpy as np
 import pytest
 
-import orrery.env_client as env_client
-import orrery.protocol as protocol
+from orrery import env_client, protocol
 from orrery.profiling import PhaseProfiler
 
 
@@ -31,8 +30,6 @@ class RecordingBinaryStdin:
 
     def flush(self) -> None:
         """Match a pipe whose recorded bytes are immediately available."""
-
-        pass
 
     def close(self) -> None:
         """Record closure without discarding bytes needed by assertions."""
@@ -338,9 +335,7 @@ def _decoded_binary_observations(count: int) -> protocol.DecodedObservationBatch
     """Build validated-style NumPy columns for the public-boundary adapters."""
 
     return protocol.DecodedObservationBatch(
-        bodies=np.arange(count * 44 * 27, dtype=np.float32).reshape(
-            count, 44, 27
-        ),
+        bodies=np.arange(count * 44 * 27, dtype=np.float32).reshape(count, 44, 27),
         players=np.arange(count * 4 * 6, dtype=np.float32).reshape(count, 4, 6),
         body_mask=np.ones((count, 44), dtype=np.bool_),
         owned_mask=np.zeros((count, 44), dtype=np.bool_),
@@ -429,9 +424,7 @@ def test_create_defaults_to_train_v2_and_retains_replay_metadata(
 ) -> None:
     """The default request and retained metadata must name train-v2 exactly."""
 
-    process = FakeProcess(
-        _create_response_frame("train-v2", 7) + _close_response_frame()
-    )
+    process = FakeProcess(_create_response_frame("train-v2", 7) + _close_response_frame())
     monkeypatch.setattr(env_client.subprocess, "Popen", lambda *_args, **_kwargs: process)
 
     with env_client.EnvClient(("fake-env",), players=2) as client:
@@ -463,9 +456,7 @@ def test_create_accepts_rotate_measurement_schedule(
 ) -> None:
     """The finite rotate schedule is a supported client contract."""
 
-    process = FakeProcess(
-        _create_response_frame("rotate", 4) + _close_response_frame()
-    )
+    process = FakeProcess(_create_response_frame("rotate", 4) + _close_response_frame())
     monkeypatch.setattr(env_client.subprocess, "Popen", lambda *_args, **_kwargs: process)
 
     with env_client.EnvClient(("fake-env",), players=2) as client:
@@ -542,9 +533,7 @@ def test_packed_array_step_keeps_each_row_with_its_unsorted_id(
     """
 
     responses = (
-        _create_response_frame("train-v2", 0)
-        + _step_response_frame((2, 10))
-        + _close_response_frame()
+        _create_response_frame("train-v2", 0) + _step_response_frame((2, 10)) + _close_response_frame()
     )
     mapping_process = FakeProcess(responses)
     array_process = FakeProcess(responses)
@@ -590,15 +579,12 @@ def test_packed_step_rejects_malformed_rows_before_sending_to_go(
 ) -> None:
     """An internal packing defect must fail before Go advances a game."""
 
-    process = FakeProcess(
-        _create_response_frame("train-v2", 0) + _close_response_frame()
-    )
+    process = FakeProcess(_create_response_frame("train-v2", 0) + _close_response_frame())
     monkeypatch.setattr(env_client.subprocess, "Popen", lambda *_args, **_kwargs: process)
 
-    with pytest.raises(error, match=message):
-        with env_client.EnvClient(("fake-env",), players=2) as client:
-            client.create(1, (0, 10), "idle-v1")
-            client.step_packed({0: targets})
+    with pytest.raises(error, match=message), env_client.EnvClient(("fake-env",), players=2) as client:
+        client.create(1, (0, 10), "idle-v1")
+        client.step_packed({0: targets})
 
     assert process.written_request_types() == [
         protocol.MessageType.CREATE_REQUEST,
@@ -654,10 +640,7 @@ def test_importing_environment_client_does_not_import_torch() -> None:
         [
             sys.executable,
             "-c",
-            (
-                "import sys; import orrery.env_client; "
-                "raise SystemExit('torch' in sys.modules)"
-            ),
+            ("import sys; import orrery.env_client; raise SystemExit('torch' in sys.modules)"),
         ],
         cwd=python_directory,
         check=False,
@@ -721,17 +704,17 @@ def test_create_rejects_a_generator_for_another_player_count(
 ) -> None:
     """Maps for the wrong player count would seat the learner unexpectedly."""
 
-    process = FakeProcess(
-        _create_response_frame("train-v2", 0, generator=returned_generator)
-    )
+    process = FakeProcess(_create_response_frame("train-v2", 0, generator=returned_generator))
     monkeypatch.setattr(env_client.subprocess, "Popen", lambda *_args, **_kwargs: process)
 
-    with pytest.raises(
-        env_client.ProtocolFailure,
-        match=f"generator '{returned_generator}', want .* for {players} players",
+    with (
+        pytest.raises(
+            env_client.ProtocolFailure,
+            match=f"generator '{returned_generator}', want .* for {players} players",
+        ),
+        env_client.EnvClient(("fake-env",), players=players) as client,
     ):
-        with env_client.EnvClient(("fake-env",), players=players) as client:
-            client.create(1, (0, 10), "idle-v1")
+        client.create(1, (0, 10), "idle-v1")
 
 
 def test_go_client_preserves_train_v2_schedule_and_cursor(
@@ -778,19 +761,13 @@ def test_go_supports_the_complete_public_client_lifecycle(
         assert all(type(episode.seed) is int for episode in episodes)
 
         ordinary_results = client.step(
-            {
-                episode.env_id: [env_client.SlotAction()] * env_client.BODY_SLOTS
-                for episode in episodes
-            }
+            {episode.env_id: [env_client.SlotAction()] * env_client.BODY_SLOTS for episode in episodes}
         )
         assert [result.env_id for result in ordinary_results] == [0, 1]
         assert [result.turn for result in ordinary_results] == [1, 1]
 
         packed_results = client.step_packed(
-            {
-                result.env_id: [-1] * env_client.BODY_SLOTS
-                for result in ordinary_results
-            }
+            {result.env_id: [-1] * env_client.BODY_SLOTS for result in ordinary_results}
         )
         assert [result.env_id for result in packed_results] == [0, 1]
         assert [result.turn for result in packed_results] == [2, 2]
@@ -836,9 +813,8 @@ def test_interrupted_exchange_aborts_without_masking_original(
         lambda *_args, **_kwargs: process,
     )
 
-    with pytest.raises(KeyboardInterrupt):
-        with env_client.EnvClient(("fake-env",), players=2) as client:
-            client.create(1, (0, 10), "idle-v1")
+    with pytest.raises(KeyboardInterrupt), env_client.EnvClient(("fake-env",), players=2) as client:
+        client.create(1, (0, 10), "idle-v1")
 
     assert process.killed
     assert process.waited
@@ -859,7 +835,8 @@ def test_interrupted_exchange_aborts_without_masking_original(
             "truncated env-v3 frame payload",
         ),
         (
-            b"BAD!" + protocol.encode_frame(
+            b"BAD!"
+            + protocol.encode_frame(
                 protocol.MessageType.CREATE_RESPONSE,
                 b"",
             )[4:],

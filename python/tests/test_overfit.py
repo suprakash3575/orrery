@@ -23,7 +23,6 @@ from orrery.model import ObservationBatch, OrbitPolicy, sample_actions
 from orrery.ppo import ppo_update
 from orrery.rollout import collect_rollout
 
-
 ENVIRONMENT_COUNT = 32
 ROLLOUT_STEPS = 4
 TRANSITIONS_PER_UPDATE = ENVIRONMENT_COUNT * ROLLOUT_STEPS
@@ -137,9 +136,7 @@ class _OneMoveEnvironment:
                 )
                 self._turns[env_id] = turn
             else:
-                raise AssertionError(
-                    f"environment {env_id} reached unexpected turn {turn}"
-                )
+                raise AssertionError(f"environment {env_id} reached unexpected turn {turn}")
             results.append(result)
         return results
 
@@ -206,10 +203,13 @@ def test_orbit_policy_overfits_one_move_scenario() -> None:
         )
         episodes = list(collected.next_episodes)
         environment_steps += collected.batch.transition_count
-        if _winning_action_probabilities(
-            policy,
-            opening_observation,
-        )[0] >= 0.995:
+        if (
+            _winning_action_probabilities(
+                policy,
+                opening_observation,
+            )[0]
+            >= 0.995
+        ):
             break
 
     (
@@ -232,8 +232,7 @@ def test_orbit_policy_overfits_one_move_scenario() -> None:
     assert final_target_probability > initial_target_probability
     assert final_win_probability >= 0.995
     assert wins >= REQUIRED_WINS, (
-        f"policy won {wins}/{EVALUATION_GAMES} games after "
-        f"{environment_steps} environment steps"
+        f"policy won {wins}/{EVALUATION_GAMES} games after {environment_steps} environment steps"
     )
     print(
         "tiny-scenario overfit: "
@@ -275,9 +274,7 @@ def _sample_wins(
 ) -> int:
     """Play a fixed evaluation batch and count positive terminal rewards."""
 
-    batch = ObservationBatch.from_observations(
-        [opening_observation] * game_count
-    )
+    batch = ObservationBatch.from_observations([opening_observation] * game_count)
     generator = torch.Generator().manual_seed(TORCH_SEED + 3)
     with torch.no_grad():
         actions = sample_actions(
@@ -300,9 +297,7 @@ def _sample_wins(
             )
         )
     )
-    consequence_batch = ObservationBatch.from_observations(
-        [result.observation for result in first_results]
-    )
+    consequence_batch = ObservationBatch.from_observations([result.observation for result in first_results])
     with torch.no_grad():
         consequence_actions = sample_actions(
             policy(consequence_batch),

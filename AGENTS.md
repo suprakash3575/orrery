@@ -105,6 +105,23 @@ For implementation requests:
   change, for its tests, and for the docs update, plus one per review fix.
 - Do not add a `Co-Authored-By:` trailer.
 
+## Explaining in beginner terms
+
+The project is also used to learn Go, reinforcement learning and machine
+learning. Write every explanation for a beginner: replies, reviews, plans,
+documentation and code comments alike.
+
+- Start with the plain idea in everyday words, then give the detail.
+- Say why before what.
+- Define each technical term the first time it appears.
+- Give a small worked example, with real numbers that can be checked by
+  hand, for any rule that isn't obvious. Show the values before and after
+  each step.
+- An everyday comparison can help, but alongside the real explanation,
+  never in place of it.
+- Prefer short sentences, bullet lists and tables to dense paragraphs.
+- Keep the real substance and numbers: plain words, not vague ones.
+
 ## Pull requests
 
 One PR at a time, each requiring explicit approval before the next is started.

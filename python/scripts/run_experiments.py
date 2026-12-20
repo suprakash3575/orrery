@@ -73,14 +73,10 @@ Run from the ``python/`` directory::
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
 import hashlib
 import importlib.metadata
 import json
 import os
-from pathlib import Path
 import platform
 import re
 import subprocess
@@ -88,6 +84,10 @@ import sys
 import tempfile
 import time
 import tomllib
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from orrery.config import run_config_from_mapping
@@ -314,7 +314,8 @@ def parse_plan(text: str) -> Plan:
             # (check_required_settings).
             "progress_min_extra_wins": (
                 _read_int(table, "progress_min_extra_wins", "[[train]]")
-                if "progress_min_extra_wins" in table else None
+                if "progress_min_extra_wins" in table
+                else None
             ),
             "progress_against": _read_progress_against(table),
         }
@@ -388,9 +389,16 @@ def _expand_botcheck(table: Mapping[str, Any]) -> list[Job]:
     if unknown:
         raise PlanError(f"{where} {name}: check_decode names testers it doesn't have: {unknown}")
     return [
-        Job(name, "botcheck", label, {
-            "tester": spec, "opponent": opponent, "check_decode": label in check_decode,
-        })
+        Job(
+            name,
+            "botcheck",
+            label,
+            {
+                "tester": spec,
+                "opponent": opponent,
+                "check_decode": label in check_decode,
+            },
+        )
         for label, spec in testers.items()
     ]
 
@@ -413,9 +421,17 @@ def _expand_diagnose(table: Mapping[str, Any]) -> list[Job]:
     opponents = _read_named_specs(table, "opponents", where)
     # Three nested loops: every opponent with every run with every update.
     return [
-        Job(name, "diagnose", f"{label}__{Path(run_dir).name}__u{update:06d}", {
-            "run_dir": run_dir, "update": update, "opponent": spec, "opponent_label": label,
-        })
+        Job(
+            name,
+            "diagnose",
+            f"{label}__{Path(run_dir).name}__u{update:06d}",
+            {
+                "run_dir": run_dir,
+                "update": update,
+                "opponent": spec,
+                "opponent_label": label,
+            },
+        )
         for label, spec in opponents.items()
         for run_dir in run_dirs
         for update in updates
@@ -447,9 +463,17 @@ def _expand_train(table: Mapping[str, Any]) -> list[Job]:
     if common["max_updates"] < 1 or common["checkpoint_every_updates"] < 1:
         raise PlanError(f"{where} {name}: max_updates and checkpoint_every_updates must be at least 1")
     return [
-        Job(name, "train", f"{label}__{Path(start).parent.parent.name}", {
-            **common, "init_from": start, "training_opponent": spec, "opponent_label": label,
-        })
+        Job(
+            name,
+            "train",
+            f"{label}__{Path(start).parent.parent.name}",
+            {
+                **common,
+                "init_from": start,
+                "training_opponent": spec,
+                "opponent_label": label,
+            },
+        )
         for label, spec in opponents.items()
         for start in starts
     ]
@@ -478,8 +502,10 @@ def _read_progress_against(table: Mapping[str, Any]) -> str | None:
     if against is None:
         return labels[0] if len(labels) == 1 else None
     if against not in labels:
-        raise PlanError(f"[[train]] {table['name']}: progress_against {against!r} is not one of the "
-                        f"diagnose_against labels {labels}")
+        raise PlanError(
+            f"[[train]] {table['name']}: progress_against {against!r} is not one of the "
+            f"diagnose_against labels {labels}"
+        )
     return against
 
 
@@ -534,7 +560,8 @@ def _read_band(table: Mapping[str, Any]) -> Mapping[str, Any]:
     # Two numbers (True and False count as numbers in Python, so they are
     # refused by name), each a share between 0 and 1, low below high.
     if (
-        not isinstance(band, list) or len(band) != 2
+        not isinstance(band, list)
+        or len(band) != 2
         or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in band)
         or not 0 <= band[0] < band[1] <= 1
     ):
@@ -599,7 +626,9 @@ def _read_choice(raw: Mapping[str, Any], key: str, where: str, choices: Sequence
     return value
 
 
-def _read_strings(raw: Mapping[str, Any], key: str, where: str, default: list[str] | None = None) -> list[str]:
+def _read_strings(
+    raw: Mapping[str, Any], key: str, where: str, default: list[str] | None = None
+) -> list[str]:
     """A list of non-empty texts. With no default it is required and must
     not be empty; with a default (such as []) it may be left out."""
 
@@ -615,8 +644,10 @@ def _read_ints(raw: Mapping[str, Any], key: str, where: str) -> list[int]:
     """A required, non-empty list of whole numbers."""
 
     value = raw.get(key)
-    if not isinstance(value, list) or not value or not all(
-        isinstance(v, int) and not isinstance(v, bool) for v in value
+    if (
+        not isinstance(value, list)
+        or not value
+        or not all(isinstance(v, int) and not isinstance(v, bool) for v in value)
     ):
         raise PlanError(f"{where} {key} must be a non-empty list of integers")
     return value
@@ -707,7 +738,9 @@ def files_read_by_diagnosis(run_dir: str, checkpoint: str) -> list[str]:
     """
 
     return [
-        checkpoint, f"{checkpoint}.sha256", f"{checkpoint}.metadata.json",
+        checkpoint,
+        f"{checkpoint}.sha256",
+        f"{checkpoint}.metadata.json",
         *((Path(run_dir) / name).as_posix() for name in ("run-config.json", "manifest.json", "metrics.csv")),
     ]
 
@@ -750,15 +783,17 @@ def build_go_tools(bin_dir: Path, runner: Callable[..., Any] = subprocess.run) -
     bin_dir.mkdir(parents=True, exist_ok=True)
     tool = bin_dir / "opponentcheck"
     for package, output in (("./cmd/opponentcheck", tool), ("./cmd/env", bin_dir / "env")):
-        result = runner(["go", "build", "-o", str(output), package], cwd=REPOSITORY_ROOT,
-                        capture_output=True, text=True)
+        result = runner(
+            ["go", "build", "-o", str(output), package], cwd=REPOSITORY_ROOT, capture_output=True, text=True
+        )
         if result.returncode != 0:
             raise PlanError(f"go build {package} failed:\n{result.stderr}")
     return tool
 
 
-def check_specs_canonical(specs: Sequence[str], tool: Path,
-                       runner: Callable[..., Any] = subprocess.run) -> list[str]:
+def check_specs_canonical(
+    specs: Sequence[str], tool: Path, runner: Callable[..., Any] = subprocess.run
+) -> list[str]:
     """Ask Go for each spec's canonical form; list every spec that differs.
 
     Training refuses a non-canonical opponent as it starts, and the analysis
@@ -804,14 +839,18 @@ def check_input_files(plan: Plan, jobs: Sequence[Job]) -> list[str]:
     for job in jobs:
         if job.kind == "diagnose":
             run_dir = job.settings["run_dir"]
-            missing = find_missing_files(files_read_by_diagnosis(run_dir, relative_checkpoint_path(run_dir, job.settings["update"])))
+            missing = find_missing_files(
+                files_read_by_diagnosis(run_dir, relative_checkpoint_path(run_dir, job.settings["update"]))
+            )
             if missing:
                 problems.append(f"{job.id}: these files do not exist: {', '.join(missing)}")
         elif job.kind == "train":
             start = job.settings["init_from"]
             missing = find_missing_files(files_read_by_diagnosis(starting_run_dir(start), start))
             if missing:
-                problems.append(f"{job.id}: these files of its starting checkpoint do not exist: {', '.join(missing)}")
+                problems.append(
+                    f"{job.id}: these files of its starting checkpoint do not exist: {', '.join(missing)}"
+                )
             base = resolve_repository_path(job.settings["base_config"])
             if not base.is_file():
                 problems.append(f"{job.id}: base config {base} does not exist")
@@ -843,9 +882,13 @@ def summarize_plan(plan: Plan, jobs: Sequence[Job]) -> list[str]:
             updates = sum(job.settings["max_updates"] for job in group)
             # Each saved checkpoint, plus the starting one, is diagnosed
             # against each diagnose_against opponent.
-            diagnoses = sum((saved_checkpoint_count(job) + 1) * len(job.settings["diagnose_against"]) for job in group)
-            lines.append(f"  {experiment} (train): {len(group)} runs, {updates} updates, "
-                         f"{diagnoses} diagnoses (start and checkpoints), {diagnoses * games_per_job} games")
+            diagnoses = sum(
+                (saved_checkpoint_count(job) + 1) * len(job.settings["diagnose_against"]) for job in group
+            )
+            lines.append(
+                f"  {experiment} (train): {len(group)} runs, {updates} updates, "
+                f"{diagnoses} diagnoses (start and checkpoints), {diagnoses * games_per_job} games"
+            )
         else:
             lines.append(f"  {experiment} ({kind}): {len(group)} jobs, {len(group) * games_per_job} games")
     return lines
@@ -869,12 +912,16 @@ def check_required_settings(plan: Plan, jobs: Sequence[Job]) -> list[str]:
         if plan.answers[experiment]["progress_min_extra_wins"] is None:
             problems.append(f"[[train]] {experiment}: progress_min_extra_wins is required")
         if plan.answers[experiment]["progress_against"] is None:
-            problems.append(f"[[train]] {experiment}: progress_against is required, because "
-                            "diagnose_against has more than one label")
+            problems.append(
+                f"[[train]] {experiment}: progress_against is required, because "
+                "diagnose_against has more than one label"
+            )
     return problems
 
 
-def check_plan_and_build_tools(plan: Plan, jobs: Sequence[Job], bin_dir: Path) -> tuple[list[str], Path | None]:
+def check_plan_and_build_tools(
+    plan: Plan, jobs: Sequence[Job], bin_dir: Path
+) -> tuple[list[str], Path | None]:
     """Run every check. Returns the problems found and opponentcheck's path.
 
     The order matters only for speed: file checks need nothing built; the
@@ -904,7 +951,7 @@ def utc_timestamp() -> str:
     "2026-11-26T02:33:02+00:00". UTC keeps times comparable between a
     laptop and a cloud machine in another time zone."""
 
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def write_json_atomically(path: Path, value: Any) -> None:
@@ -1070,9 +1117,19 @@ class Runner:
         # the opponent in the other three, on the session's maps.
         if job.kind == "botcheck":
             arguments = [
-                str(self.tool), "-tester-spec", job.settings["tester"], "-opponent", job.settings["opponent"],
-                "-seed-start", str(session.map_start), "-seeds", str(session.map_count),
-                "-workers", str(session.cpu_workers), "-out", str(folder / "opponentcheck"),
+                str(self.tool),
+                "-tester-spec",
+                job.settings["tester"],
+                "-opponent",
+                job.settings["opponent"],
+                "-seed-start",
+                str(session.map_start),
+                "-seeds",
+                str(session.map_count),
+                "-workers",
+                str(session.cpu_workers),
+                "-out",
+                str(folder / "opponentcheck"),
             ]
             if job.settings["check_decode"]:
                 # Inserted before the last two items, "-out" and its folder.
@@ -1084,8 +1141,14 @@ class Runner:
         # one opponent.
         if job.kind == "diagnose":
             run_dir = resolve_repository_path(job.settings["run_dir"])
-            return self._run_diagnosis(run_dir, full_checkpoint_path(job.settings["run_dir"], job.settings["update"]),
-                                  job.settings["opponent"], folder / "diagnosis", maps, log)
+            return self._run_diagnosis(
+                run_dir,
+                full_checkpoint_path(job.settings["run_dir"], job.settings["update"]),
+                job.settings["opponent"],
+                folder / "diagnosis",
+                maps,
+                log,
+            )
 
         # A train job runs in steps, and each step records its own success:
         # every diagnosis writes done.json in its folder, and training writes
@@ -1104,8 +1167,9 @@ class Runner:
             out = folder / "diagnoses" / f"start__{label}"
             if (out / "done.json").exists():
                 continue  # finished on an earlier try
-            failed = self._run_diagnosis(start, resolve_repository_path(job.settings["init_from"]), spec,
-                                         out, maps, log)
+            failed = self._run_diagnosis(
+                start, resolve_repository_path(job.settings["init_from"]), spec, out, maps, log
+            )
             if failed:
                 return failed
 
@@ -1118,11 +1182,24 @@ class Runner:
             config.write_text(format_toml(build_training_config(job, session)))
             # sys.executable is the Python running this script, so training
             # uses the same Python and installed packages.
-            code = self.run_command([
-                sys.executable, "-m", "orrery.train", "--config", str(config), "--run-dir", str(run_dir),
-                "--init-from", str(resolve_repository_path(job.settings["init_from"])),
-                "--max-updates", str(job.settings["max_updates"]),
-            ], log, cwd=PYTHON_ROOT, gomaxprocs=session.gomaxprocs)
+            code = self.run_command(
+                [
+                    sys.executable,
+                    "-m",
+                    "orrery.train",
+                    "--config",
+                    str(config),
+                    "--run-dir",
+                    str(run_dir),
+                    "--init-from",
+                    str(resolve_repository_path(job.settings["init_from"])),
+                    "--max-updates",
+                    str(job.settings["max_updates"]),
+                ],
+                log,
+                cwd=PYTHON_ROOT,
+                gomaxprocs=session.gomaxprocs,
+            )
             if code != 0:
                 return f"training exited with {code}"
             # Written only after training exited successfully, so its
@@ -1147,8 +1224,9 @@ class Runner:
                     return failed
         return None
 
-    def _run_diagnosis(self, run_dir: Path, checkpoint: Path, opponent: str, out: Path,
-                  maps: list[str], log: Path) -> str | None:
+    def _run_diagnosis(
+        self, run_dir: Path, checkpoint: Path, opponent: str, out: Path, maps: list[str], log: Path
+    ) -> str | None:
         """Run diagnose.py on one checkpoint; return why it failed, or None.
 
         --no-charts skips the pictures: the analysis reads only report.json,
@@ -1160,11 +1238,28 @@ class Runner:
         """
 
         archive_attempt(out)
-        code = self.run_command([
-            sys.executable, "-m", "scripts.diagnose", "--run-dir", str(run_dir), "--checkpoint", str(checkpoint),
-            "--opponent", opponent, *maps, "--device", self.plan.session.device, "--no-charts",
-            "--out", str(out),
-        ], log, cwd=PYTHON_ROOT, gomaxprocs=self.plan.session.gomaxprocs)
+        code = self.run_command(
+            [
+                sys.executable,
+                "-m",
+                "scripts.diagnose",
+                "--run-dir",
+                str(run_dir),
+                "--checkpoint",
+                str(checkpoint),
+                "--opponent",
+                opponent,
+                *maps,
+                "--device",
+                self.plan.session.device,
+                "--no-charts",
+                "--out",
+                str(out),
+            ],
+            log,
+            cwd=PYTHON_ROOT,
+            gomaxprocs=self.plan.session.gomaxprocs,
+        )
         if code != 0:
             return f"diagnose of {checkpoint.name} against {opponent} exited with {code}"
         write_json_atomically(out / "done.json", {"finished": utc_timestamp()})
@@ -1340,10 +1435,11 @@ def find_runtime_source_files(root: Path = REPOSITORY_ROOT) -> list[Path]:
         # Changing subfolders in place tells os.walk which ones to enter.
         top_level = Path(folder) == root
         subfolders[:] = [
-            name for name in subfolders
-            if not name.startswith(".") and not (top_level and name in GO_SKIPPED)
+            name for name in subfolders if not name.startswith(".") and not (top_level and name in GO_SKIPPED)
         ]
-        files += [Path(folder) / name for name in names if name.endswith(".go") and not name.endswith("_test.go")]
+        files += [
+            Path(folder) / name for name in names if name.endswith(".go") and not name.endswith("_test.go")
+        ]
     files += [root / name for name in ("go.mod", "go.sum")]
     for package in ("python/orrery", "python/scripts"):
         files += (root / package).rglob("*.py")
@@ -1402,7 +1498,9 @@ def list_input_files(jobs: Sequence[Job]) -> list[str]:
     for job in jobs:
         if job.kind == "diagnose":
             run_dir = job.settings["run_dir"]
-            found.update(files_read_by_diagnosis(run_dir, relative_checkpoint_path(run_dir, job.settings["update"])))
+            found.update(
+                files_read_by_diagnosis(run_dir, relative_checkpoint_path(run_dir, job.settings["update"]))
+            )
         elif job.kind == "train":
             start = job.settings["init_from"]
             found.update(files_read_by_diagnosis(starting_run_dir(start), start))
@@ -1434,7 +1532,9 @@ def compare_fingerprints(saved: Mapping[str, Any] | None, current: Mapping[str, 
     """
 
     if saved is None:
-        return ["session.json has no fingerprint (an older runner made it), so its code and inputs are unknown"]
+        return [
+            "session.json has no fingerprint (an older runner made it), so its code and inputs are unknown"
+        ]
     changes = []
     for part in ("code", "inputs"):
         old, new = saved.get(part) or {}, current[part]
@@ -1558,7 +1658,9 @@ def run_session(experiment: Path, out: Path, only: str | None = None) -> int:
     record["runs"][-1]["finished"] = utc_timestamp()
     save()
     failed = [job.id for job in jobs if record["jobs"][job.id] != "done"]
-    print(f"session {plan.session.name}: {len(jobs) - len(failed)} of {len(jobs)} jobs done; results in {out}")
+    print(
+        f"session {plan.session.name}: {len(jobs) - len(failed)} of {len(jobs)} jobs done; results in {out}"
+    )
     for job_id in failed:
         print(f"- {record['jobs'][job_id]}: {job_id}")
     return 1 if failed else 0

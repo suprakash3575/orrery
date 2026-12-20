@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 import json
-from pathlib import Path
 import random
+from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -24,7 +24,6 @@ from orrery.checkpoint import (
 )
 from orrery.config import RANDOM_V1_OPPONENT, load_run_config
 from orrery.env_client import OBSERVATION_DIMENSIONS
-
 
 CONFIG = Path(__file__).resolve().parents[2] / "configs" / "rl-v2-2p.toml"
 FOUR_PLAYER_CONFIG = Path(__file__).resolve().parents[2] / "configs" / "rl-v2-4p.toml"
@@ -94,9 +93,7 @@ def test_checkpoint_round_trip_preserves_complete_state_and_fingerprint(
     assert fingerprint == sha256_file(path)
     assert fingerprint == recorded_checkpoint_fingerprint(path)
     assert (tmp_path / "update-000001.pt.sha256").read_text() == fingerprint + "\n"
-    envelope = json.loads(
-        (tmp_path / "update-000001.pt.metadata.json").read_text()
-    )
+    envelope = json.loads((tmp_path / "update-000001.pt.metadata.json").read_text())
     assert envelope["envelope_format"] == "checkpoint-envelope-v2"
     assert envelope["checkpoint_format"] == "checkpoint-v2"
     assert envelope["checkpoint_file"] == path.name
@@ -105,9 +102,7 @@ def test_checkpoint_round_trip_preserves_complete_state_and_fingerprint(
     assert "git_commit" not in envelope["run_config"]
     assert envelope["run_config"]["release_required_wins"] == 900
     assert envelope["run_config"]["release_minimum_lower_bound"] == 0.85
-    assert envelope["model_tensors"] == {
-        "weight": {"dtype": "torch.float32", "shape": [2]}
-    }
+    assert envelope["model_tensors"] == {"weight": {"dtype": "torch.float32", "shape": [2]}}
     assert restored.config == expected.config
     assert torch.equal(restored.model_state["weight"], expected.model_state["weight"])
     assert restored.optimizer_state == expected.optimizer_state

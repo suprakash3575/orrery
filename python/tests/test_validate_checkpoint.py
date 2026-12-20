@@ -50,10 +50,20 @@ def _fixture(tmp_path: Path, config_name: str = "rl-v2-2p.toml"):
     fingerprint = "a" * 64
     (run / "checkpoints" / "update-000050.pt.sha256").write_text(fingerprint + "\n")
     (run / "run-config.json").write_text(json.dumps(config.to_dict()))
-    (run / "manifest.json").write_text(json.dumps({"checkpoints": [{
-        "file": "checkpoints/update-000050.pt", "sha256": fingerprint,
-        "completed_updates": 50, "environment_steps": 1_638_400,
-    }]}))
+    (run / "manifest.json").write_text(
+        json.dumps(
+            {
+                "checkpoints": [
+                    {
+                        "file": "checkpoints/update-000050.pt",
+                        "sha256": fingerprint,
+                        "completed_updates": 50,
+                        "environment_steps": 1_638_400,
+                    }
+                ]
+            }
+        )
+    )
     state = SimpleNamespace(config=config, model_state={}, completed_updates=50, environment_steps=1_638_400)
     return checkpoint, state
 
@@ -73,8 +83,10 @@ def test_validate_checkpoint_writes_rotated_report_without_spending_pool(tmp_pat
         return EvaluationResult(
             outcomes,
             {
-                **kwargs["expected_metadata"], "engine": "test",
-                "dimensions": OBSERVATION_DIMENSIONS, "evaluation": _EVALUATION,
+                **kwargs["expected_metadata"],
+                "engine": "test",
+                "dimensions": OBSERVATION_DIMENSIONS,
+                "evaluation": _EVALUATION,
             },
             0,
         )
@@ -88,7 +100,12 @@ def test_validate_checkpoint_writes_rotated_report_without_spending_pool(tmp_pat
     out = tmp_path / "runs" / "validation-example"
     # The run config asks for CUDA; this test runs on the CPU explicitly.
     report = validate_checkpoint(
-        checkpoint, out, runner=runner, loader=loader, policy_factory=_Policy, device="cpu",
+        checkpoint,
+        out,
+        runner=runner,
+        loader=loader,
+        policy_factory=_Policy,
+        device="cpu",
     )
 
     # The policy's tensor signature reaches the loader, so another
@@ -137,16 +154,22 @@ def test_validate_checkpoint_judges_a_random_v1_trained_run_against_heuristic_v2
         return EvaluationResult(
             outcomes,
             {
-                **kwargs["expected_metadata"], "engine": "test",
-                "dimensions": OBSERVATION_DIMENSIONS, "evaluation": _EVALUATION,
+                **kwargs["expected_metadata"],
+                "engine": "test",
+                "dimensions": OBSERVATION_DIMENSIONS,
+                "evaluation": _EVALUATION,
             },
             0,
         )
 
     out = tmp_path / "runs" / "validation-random-trained"
     report = validate_checkpoint(
-        checkpoint, out, runner=runner, loader=lambda *_a, **_k: state,
-        policy_factory=_Policy, device="cpu",
+        checkpoint,
+        out,
+        runner=runner,
+        loader=lambda *_a, **_k: state,
+        policy_factory=_Policy,
+        device="cpu",
     )
 
     release = "heuristic-v2:candidates=4,enemy_bonus=1,margin=0.1"
@@ -184,15 +207,21 @@ def test_validate_checkpoint_reports_every_seat_of_a_four_player_run(tmp_path: P
         return EvaluationResult(
             outcomes,
             {
-                **kwargs["expected_metadata"], "engine": "test",
-                "dimensions": OBSERVATION_DIMENSIONS, "evaluation": _EVALUATION,
+                **kwargs["expected_metadata"],
+                "engine": "test",
+                "dimensions": OBSERVATION_DIMENSIONS,
+                "evaluation": _EVALUATION,
             },
             0,
         )
 
     out = tmp_path / "runs" / "validation-four-player"
     report = validate_checkpoint(
-        checkpoint, out, runner=runner, loader=lambda _path, **_kwargs: state, policy_factory=_Policy,
+        checkpoint,
+        out,
+        runner=runner,
+        loader=lambda _path, **_kwargs: state,
+        policy_factory=_Policy,
         device="cpu",
     )
 
@@ -238,15 +267,22 @@ def test_validate_checkpoint_plays_only_the_requested_seed_prefix(tmp_path: Path
         return EvaluationResult(
             outcomes,
             {
-                **kwargs["expected_metadata"], "engine": "test",
-                "dimensions": OBSERVATION_DIMENSIONS, "evaluation": _EVALUATION,
+                **kwargs["expected_metadata"],
+                "engine": "test",
+                "dimensions": OBSERVATION_DIMENSIONS,
+                "evaluation": _EVALUATION,
             },
             0,
         )
 
     report = validate_checkpoint(
-        checkpoint, tmp_path / "report", runner=runner, loader=lambda _path, **_kwargs: state,
-        policy_factory=_Policy, device="cpu", seeds=2,
+        checkpoint,
+        tmp_path / "report",
+        runner=runner,
+        loader=lambda _path, **_kwargs: state,
+        policy_factory=_Policy,
+        device="cpu",
+        seeds=2,
     )
 
     assert (calls[0]["seeds"].start, calls[0]["seeds"].end) == (1_000_000, 1_000_002)
@@ -277,8 +313,12 @@ def test_validate_checkpoint_rejects_bad_options_before_games(
 
     with pytest.raises(ValueError, match=message):
         validate_checkpoint(
-            checkpoint, tmp_path / "report", runner=lambda *_args, **_kwargs: pytest.fail("games started"),
-            loader=lambda _path, **_kwargs: state, policy_factory=_Policy, **arguments,
+            checkpoint,
+            tmp_path / "report",
+            runner=lambda *_args, **_kwargs: pytest.fail("games started"),
+            loader=lambda _path, **_kwargs: state,
+            policy_factory=_Policy,
+            **arguments,
         )
     assert not (tmp_path / "report").exists()
 
@@ -292,7 +332,10 @@ def test_validate_checkpoint_rejects_manifest_mismatch_before_games(tmp_path: Pa
 
     with pytest.raises(ValueError, match="fingerprint disagree"):
         validate_checkpoint(
-            checkpoint, tmp_path / "report", runner=lambda *_args, **_kwargs: pytest.fail("games started"),
-            loader=lambda _path, **_kwargs: state, policy_factory=_Policy,
+            checkpoint,
+            tmp_path / "report",
+            runner=lambda *_args, **_kwargs: pytest.fail("games started"),
+            loader=lambda _path, **_kwargs: state,
+            policy_factory=_Policy,
         )
     assert not (tmp_path / "report").exists()

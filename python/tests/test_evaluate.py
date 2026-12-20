@@ -5,7 +5,6 @@ from __future__ import annotations
 import inspect
 import json
 import os
-from types import SimpleNamespace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,7 +16,12 @@ import orrery.evaluator as evaluator_module
 from orrery.archive import FrozenCheckpointArchive, freeze_passing_checkpoint
 from orrery.checkpoint import CheckpointState, save_checkpoint, sha256_file
 from orrery.config import RunConfig, load_run_config
-from orrery.env_client import REPOSITORY_ROOT
+from orrery.env_client import (
+    END_GAME_FINISHED,
+    END_LEARNER_ELIMINATED,
+    OBSERVATION_DIMENSIONS,
+    REPOSITORY_ROOT,
+)
 from orrery.evaluate import (
     ArchivedCandidate,
     load_archived_candidate,
@@ -29,11 +33,6 @@ from orrery.evaluation_pool import (
     POOL_SPENT_INCOMPLETE,
     read_evaluation_pool_manifest,
 )
-from orrery.env_client import (
-    END_GAME_FINISHED,
-    END_LEARNER_ELIMINATED,
-    OBSERVATION_DIMENSIONS,
-)
 from orrery.evaluator import (
     NOMINAL_INTERVAL_ASSUMPTION,
     EvaluationOutcome,
@@ -42,7 +41,6 @@ from orrery.evaluator import (
 )
 from orrery.jsonio import write_json_exclusive
 from orrery.model import OrbitPolicy
-
 
 CONFIG = REPOSITORY_ROOT / "configs" / "rl-v2-2p.toml"
 FOUR_PLAYER_CONFIG = REPOSITORY_ROOT / "configs" / "rl-v2-4p.toml"
@@ -181,9 +179,7 @@ def test_runner_observes_spent_manifest_before_returning_games(
     evidence = json.loads(evaluation.result_path.read_text())
     assert evidence["claim"]["pool"] == "eval-1"
     assert evidence["claim"]["status_at_start"] == POOL_SPENT_INCOMPLETE
-    assert evidence["pool_manifest_at_start"]["pools"][0]["status"] == (
-        POOL_SPENT_INCOMPLETE
-    )
+    assert evidence["pool_manifest_at_start"]["pools"][0]["status"] == (POOL_SPENT_INCOMPLETE)
     assert evidence["pool_manifest_at_start"]["pools"][1]["status"] == "available"
     assert evidence["checkpoint"]["archive_identifier"] == "release-example"
     assert evidence["checkpoint"]["checkpoint_format"] == config.checkpoint_format
@@ -224,14 +220,17 @@ def test_runner_observes_spent_manifest_before_returning_games(
         "launches_per_game": {"mean": 1.0, "median": 1, "max": 1},
         "zero_launch_games": 0,
         "episode_turns": {
-            "mean": 100.0, "min": 100, "p10": 100, "median": 100, "p90": 100, "max": 100,
+            "mean": 100.0,
+            "min": 100,
+            "p10": 100,
+            "median": 100,
+            "p90": 100,
+            "max": 100,
         },
         "eliminations": games - required_wins,
     }
     assert evidence["aggregate"]["confidence_interval"]["nominal"] is True
-    assert evidence["aggregate"]["confidence_interval"]["assumption"] == (
-        NOMINAL_INTERVAL_ASSUMPTION
-    )
+    assert evidence["aggregate"]["confidence_interval"]["assumption"] == (NOMINAL_INTERVAL_ASSUMPTION)
     assert len(evidence["outcomes"]) == games
     assert evidence["outcomes"][0]["seed"] == 1_010_000
     assert evidence["outcomes"][0]["seat"] == 0
@@ -242,9 +241,7 @@ def test_runner_observes_spent_manifest_before_returning_games(
     saved = read_evaluation_pool_manifest(manifest_path, config)
     assert saved["pools"][0]["status"] == POOL_SPENT_COMPLETE
     assert saved["pools"][0]["attempt"]["result"]["outcome"] == "passed"
-    assert saved["pools"][0]["attempt"]["result"]["sha256"] == sha256_file(
-        evaluation.result_path
-    )
+    assert saved["pools"][0]["attempt"]["result"]["sha256"] == sha256_file(evaluation.result_path)
     # Result publication uses exclusive creation. A later command cannot
     # replace the evidence after its digest has entered the pool manifest.
     with pytest.raises(FileExistsError):
@@ -262,9 +259,7 @@ def test_evaluate_reuses_the_shared_decoder_and_rotated_match_runner() -> None:
     under different rules.
     """
 
-    parameter = inspect.signature(run_held_out_evaluation).parameters[
-        "evaluation_runner"
-    ]
+    parameter = inspect.signature(run_held_out_evaluation).parameters["evaluation_runner"]
     command_source = inspect.getsource(evaluate_module)
     runner_source = inspect.getsource(run_rotated_matches)
     turn_source = inspect.getsource(evaluator_module._decide_packed)

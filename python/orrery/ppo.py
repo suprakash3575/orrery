@@ -32,8 +32,8 @@ Words used throughout this file:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import torch
@@ -238,11 +238,14 @@ def joint_log_prob(
     # constant, and PyTorch's backward() (which traces the loss back to the
     # weights) would fail with "does not require grad".
     batch_size = output.launch_logits.shape[0]
-    total = torch.zeros(
-        batch_size,
-        dtype=output.launch_logits.dtype,
-        device=output.launch_logits.device,
-    ) + launch_logits.sum() * 0.0
+    total = (
+        torch.zeros(
+            batch_size,
+            dtype=output.launch_logits.dtype,
+            device=output.launch_logits.device,
+        )
+        + launch_logits.sum() * 0.0
+    )
 
     # Part 1: the launch-or-hold decision of every body with a choice.
     if torch.any(launchable_mask):
@@ -346,24 +349,20 @@ def collection_joint_log_prob(
     # stays on the GPU; nothing here raises.
     # Flags 1 and 2: no launch from a body that couldn't launch, and every
     # body with a choice has at least one allowed target.
-    valid_launch_sources, launchable_sources_have_targets = (
-        _joint_action_mask_flags(actions, launchable_mask, target_mask)
+    valid_launch_sources, launchable_sources_have_targets = _joint_action_mask_flags(
+        actions, launchable_mask, target_mask
     )
     # Flag 3: every launch score is a real number, not infinity or NaN.
     launch_logits_are_finite = _launch_logits_are_valid(sample.launch_logits)
     # Flag 4: every launching body had at least one allowed target with a
     # real-number score, so sampling had something to choose from.
-    sampled_rows_have_finite_targets = sampled_target_validation_flag(
-        sample.target_logits
-    )
+    sampled_rows_have_finite_targets = sampled_target_validation_flag(sample.target_logits)
     # Flags 5, 6 and 7: each chosen target is a real slot number, was
     # allowed, and every allowed target's score is a real number.
-    target_range_is_valid, selected_targets_are_legal, target_logits_are_finite = (
-        _stored_target_flags(
-            sample.sampled_targets,
-            sample.legal_targets,
-            sample.target_logits,
-        )
+    target_range_is_valid, selected_targets_are_legal, target_logits_are_finite = _stored_target_flags(
+        sample.sampled_targets,
+        sample.legal_targets,
+        sample.target_logits,
     )
 
     # Put the seven flags into one tensor of shape [7], in the order listed
@@ -384,11 +383,14 @@ def collection_joint_log_prob(
     # ``joint_log_prob``. Start every game at 0, linked to the model's outputs
     # by ``* 0.0`` for the same reason given there.
     batch_size = output.launch_logits.shape[0]
-    total = torch.zeros(
-        batch_size,
-        dtype=output.launch_logits.dtype,
-        device=output.launch_logits.device,
-    ) + sample.launch_logits.sum() * 0.0
+    total = (
+        torch.zeros(
+            batch_size,
+            dtype=output.launch_logits.dtype,
+            device=output.launch_logits.device,
+        )
+        + sample.launch_logits.sum() * 0.0
+    )
 
     # Part 1: launch or hold. ``launchable_indices`` has one row per body with
     # a choice, as [game, body slot], e.g. [[0, 3], [0, 7], [1, 2]].
@@ -487,10 +489,7 @@ def entropy_bonus(
     _validate_policy_masks(output, launchable_mask, target_mask)
     expected_owned_shape = tuple(output.launch_logits.shape)
     if tuple(owned_mask.shape) != expected_owned_shape:
-        raise ValueError(
-            f"owned_mask has shape {tuple(owned_mask.shape)}, "
-            f"want {expected_owned_shape}"
-        )
+        raise ValueError(f"owned_mask has shape {tuple(owned_mask.shape)}, want {expected_owned_shape}")
     if owned_mask.dtype != torch.bool:
         raise TypeError(f"owned_mask must use torch.bool, got {owned_mask.dtype}")
     if owned_mask.device != output.launch_logits.device:
@@ -498,9 +497,7 @@ def entropy_bonus(
 
     expected_launchable = owned_mask & target_mask.any(dim=-1)
     if not torch.equal(launchable_mask, expected_launchable):
-        raise ValueError(
-            "launchable_mask must identify exactly the owned sources with legal targets"
-        )
+        raise ValueError("launchable_mask must identify exactly the owned sources with legal targets")
 
     launch_by_source = torch.zeros_like(output.launch_logits)
     target_by_source = torch.zeros_like(output.launch_logits)
@@ -683,9 +680,7 @@ def ppo_update(
 
     advantage_mean = rollout.advantages.mean()
     advantage_std = rollout.advantages.std(unbiased=False)
-    normalized_advantages = (
-        rollout.advantages - advantage_mean
-    ) / (advantage_std + advantage_epsilon)
+    normalized_advantages = (rollout.advantages - advantage_mean) / (advantage_std + advantage_epsilon)
 
     # Check the entire fixed rollout before the first optimizer step. A later
     # mismatch would be ambiguous because changing policy parameters is the
@@ -717,9 +712,7 @@ def ppo_update(
         device=rollout.values.device,
     )
     optimization_steps = 0
-    trainable_parameters = [
-        parameter for parameter in policy.parameters() if parameter.requires_grad
-    ]
+    trainable_parameters = [parameter for parameter in policy.parameters() if parameter.requires_grad]
 
     for _ in range(epochs):
         permutation = _random_permutation(
@@ -807,8 +800,8 @@ def ppo_update(
                 probability_ratio = torch.exp(log_ratio)
                 approximate_kl = ((probability_ratio - 1.0) - log_ratio).mean()
                 clip_fraction = (
-                    torch.abs(probability_ratio - 1.0) > clip_epsilon
-                ).to(output.values.dtype).mean()
+                    (torch.abs(probability_ratio - 1.0) > clip_epsilon).to(output.values.dtype).mean()
+                )
 
             metric_totals.add_(
                 torch.stack(
@@ -833,15 +826,20 @@ def ppo_update(
     # This is the only metrics transfer from the policy device to the CPU.
     # Keeping the values together avoids turning routine logging into repeated
     # synchronization points inside the optimizer loop.
-    summary = torch.cat(
-        (
-            metric_totals / optimization_steps,
-            max_observed_gradient_norm.unsqueeze(0),
-            advantage_mean.unsqueeze(0),
-            advantage_std.unsqueeze(0),
-            initial_log_probability_max_error.unsqueeze(0),
+    summary = (
+        torch.cat(
+            (
+                metric_totals / optimization_steps,
+                max_observed_gradient_norm.unsqueeze(0),
+                advantage_mean.unsqueeze(0),
+                advantage_std.unsqueeze(0),
+                initial_log_probability_max_error.unsqueeze(0),
+            )
         )
-    ).detach().cpu().tolist()
+        .detach()
+        .cpu()
+        .tolist()
+    )
     (
         policy_loss_value,
         value_loss_value,
@@ -869,9 +867,7 @@ def ppo_update(
         max_gradient_norm=max_gradient_norm_value,
         advantage_mean=advantage_mean_value,
         advantage_std=advantage_std_value,
-        initial_log_probability_max_error=(
-            initial_log_probability_max_error_value
-        ),
+        initial_log_probability_max_error=(initial_log_probability_max_error_value),
         optimization_steps=optimization_steps,
     )
 
@@ -902,13 +898,10 @@ def _validate_update_configuration(
         or minibatch_size < 1
         or minibatch_size > rollout.transition_count
     ):
-        raise ValueError(
-            "minibatch_size must be a positive integer no larger than the rollout"
-        )
+        raise ValueError("minibatch_size must be a positive integer no larger than the rollout")
     if rollout.transition_count % minibatch_size != 0:
         raise ValueError(
-            "minibatch_size must divide the rollout exactly so every optimizer "
-            "step has equal weight"
+            "minibatch_size must divide the rollout exactly so every optimizer step has equal weight"
         )
     if not 0.0 <= clip_epsilon < 1.0:
         raise ValueError(f"clip_epsilon must be in [0, 1), got {clip_epsilon}")
@@ -920,54 +913,31 @@ def _validate_update_configuration(
         if not math.isfinite(value) or value < 0.0:
             raise ValueError(f"{name} must be finite and non-negative, got {value}")
     if not math.isfinite(max_gradient_norm) or max_gradient_norm <= 0.0:
-        raise ValueError(
-            "max_gradient_norm must be finite and positive, "
-            f"got {max_gradient_norm}"
-        )
+        raise ValueError(f"max_gradient_norm must be finite and positive, got {max_gradient_norm}")
     if not math.isfinite(advantage_epsilon) or advantage_epsilon <= 0.0:
-        raise ValueError(
-            f"advantage_epsilon must be finite and positive, got {advantage_epsilon}"
-        )
+        raise ValueError(f"advantage_epsilon must be finite and positive, got {advantage_epsilon}")
     if log_probability_atol is not None and (
-        not math.isfinite(log_probability_atol)
-        or log_probability_atol < 0.0
+        not math.isfinite(log_probability_atol) or log_probability_atol < 0.0
     ):
-        raise ValueError(
-            "log_probability_atol must be finite and non-negative, "
-            f"got {log_probability_atol}"
-        )
+        raise ValueError(f"log_probability_atol must be finite and non-negative, got {log_probability_atol}")
     if not math.isfinite(log_probability_rtol) or log_probability_rtol < 0.0:
-        raise ValueError(
-            "log_probability_rtol must be finite and non-negative, "
-            f"got {log_probability_rtol}"
-        )
+        raise ValueError(f"log_probability_rtol must be finite and non-negative, got {log_probability_rtol}")
     require_evaluation_mode(policy, "PPO updates")
     current_policy_device = policy_device(policy)
     if current_policy_device != rollout.values.device:
-        raise ValueError(
-            f"policy uses {current_policy_device}, "
-            f"but rollout uses {rollout.values.device}"
-        )
+        raise ValueError(f"policy uses {current_policy_device}, but rollout uses {rollout.values.device}")
 
     policy_parameters = {id(parameter) for parameter in policy.parameters()}
-    trainable_parameters = {
-        id(parameter) for parameter in policy.parameters() if parameter.requires_grad
-    }
+    trainable_parameters = {id(parameter) for parameter in policy.parameters() if parameter.requires_grad}
     optimizer_parameters = {
-        id(parameter)
-        for group in optimizer.param_groups
-        for parameter in group["params"]
+        id(parameter) for group in optimizer.param_groups for parameter in group["params"]
     }
     if not trainable_parameters:
         raise ValueError("policy must contain at least one trainable parameter")
     if missing := trainable_parameters - optimizer_parameters:
-        raise ValueError(
-            f"optimizer is missing {len(missing)} trainable policy parameters"
-        )
+        raise ValueError(f"optimizer is missing {len(missing)} trainable policy parameters")
     if foreign := optimizer_parameters - policy_parameters:
-        raise ValueError(
-            f"optimizer contains {len(foreign)} parameters outside the policy"
-        )
+        raise ValueError(f"optimizer contains {len(foreign)} parameters outside the policy")
 
 
 @torch.no_grad()
@@ -1016,9 +986,7 @@ def _verify_old_log_probabilities(
     # so this is asked once rather than once per turn. It must be answered
     # here, before the optimizer changes any weight.
     if bool((largest_excess > 0).cpu()):
-        max_error_value, largest_excess_value = (
-            torch.stack((max_error, largest_excess)).cpu().tolist()
-        )
+        max_error_value, largest_excess_value = torch.stack((max_error, largest_excess)).cpu().tolist()
         raise ValueError(
             "stored and recomputed log-probabilities differ before the first "
             f"optimizer step: max error {max_error_value}, largest tolerance "
@@ -1055,11 +1023,7 @@ def _random_permutation(
 ) -> Tensor:
     """Shuffle on the generator's device, then move indices beside the rollout."""
 
-    permutation_device = (
-        torch.device(generator.device)
-        if generator is not None
-        else torch.device("cpu")
-    )
+    permutation_device = torch.device(generator.device) if generator is not None else torch.device("cpu")
     permutation = torch.randperm(
         transition_count,
         device=permutation_device,
@@ -1099,8 +1063,8 @@ def _validate_joint_action_masks(
     """
 
     _validate_action_inputs(output, actions, launchable_mask, target_mask)
-    valid_launch_sources, launchable_sources_have_targets = (
-        _joint_action_mask_flags(actions, launchable_mask, target_mask)
+    valid_launch_sources, launchable_sources_have_targets = _joint_action_mask_flags(
+        actions, launchable_mask, target_mask
     )
     if not valid_launch_sources:
         raise ValueError("a stored launch uses a source that is not launchable")
@@ -1145,8 +1109,8 @@ def _validate_stored_targets(
     same first error as before this validation code was extracted.
     """
 
-    target_range_is_valid, selected_targets_are_legal, target_logits_are_finite = (
-        _stored_target_flags(stored_targets, legal_targets, target_logits)
+    target_range_is_valid, selected_targets_are_legal, target_logits_are_finite = _stored_target_flags(
+        stored_targets, legal_targets, target_logits
     )
     if not target_range_is_valid:
         raise ValueError("every stored launch target must be a valid body slot")
@@ -1168,9 +1132,7 @@ def _stored_target_flags(
     replacement action can reach the environment.
     """
 
-    target_range_is_valid = (
-        (stored_targets >= 0) & (stored_targets < BODY_SLOTS)
-    ).all()
+    target_range_is_valid = ((stored_targets >= 0) & (stored_targets < BODY_SLOTS)).all()
     safe_targets = stored_targets.clamp(0, BODY_SLOTS - 1)
     selected_targets_are_legal = legal_targets.gather(
         1,
@@ -1180,9 +1142,7 @@ def _stored_target_flags(
     # entries into another dynamically sized tensor. This keeps the collection
     # path free from an extra boolean-index operation while testing the same
     # condition as ``isfinite(target_logits[legal_targets]).all()``.
-    target_logits_are_finite = (
-        torch.isfinite(target_logits) | ~legal_targets
-    ).all()
+    target_logits_are_finite = (torch.isfinite(target_logits) | ~legal_targets).all()
     return (
         target_range_is_valid,
         selected_targets_are_legal,
@@ -1198,23 +1158,17 @@ def _validate_policy_masks(
     """Reject masks that do not align with the policy's game and body slots."""
 
     if output.target_logits.dtype != output.launch_logits.dtype:
-        raise TypeError(
-            "launch_logits and target_logits must use the same floating-point dtype"
-        )
+        raise TypeError("launch_logits and target_logits must use the same floating-point dtype")
 
     batch_size = output.launch_logits.shape[0]
     expected_launchable_shape = (batch_size, BODY_SLOTS)
     if tuple(launchable_mask.shape) != expected_launchable_shape:
         raise ValueError(
-            f"launchable_mask has shape {tuple(launchable_mask.shape)}, "
-            f"want {expected_launchable_shape}"
+            f"launchable_mask has shape {tuple(launchable_mask.shape)}, want {expected_launchable_shape}"
         )
     expected_target_shape = (batch_size, BODY_SLOTS, BODY_SLOTS)
     if tuple(target_mask.shape) != expected_target_shape:
-        raise ValueError(
-            f"target_mask has shape {tuple(target_mask.shape)}, "
-            f"want {expected_target_shape}"
-        )
+        raise ValueError(f"target_mask has shape {tuple(target_mask.shape)}, want {expected_target_shape}")
     for name, mask in (
         ("launchable_mask", launchable_mask),
         ("target_mask", target_mask),
@@ -1245,19 +1199,11 @@ def _validate_aligned_floats(*named_tensors: tuple[str, Tensor]) -> None:
         if not tensor.is_floating_point():
             raise TypeError(f"{name} must use a floating-point dtype, got {tensor.dtype}")
         if tuple(tensor.shape) != expected_shape:
-            raise ValueError(
-                f"{name} has shape {tuple(tensor.shape)}, want {expected_shape}"
-            )
+            raise ValueError(f"{name} has shape {tuple(tensor.shape)}, want {expected_shape}")
         if tensor.dtype != expected_dtype:
-            raise TypeError(
-                f"{name} must use {expected_dtype} to match {first_name}, "
-                f"got {tensor.dtype}"
-            )
+            raise TypeError(f"{name} must use {expected_dtype} to match {first_name}, got {tensor.dtype}")
         if tensor.device != expected_device:
-            raise ValueError(
-                f"{name} must use {expected_device} to match {first_name}, "
-                f"got {tensor.device}"
-            )
+            raise ValueError(f"{name} must use {expected_device} to match {first_name}, got {tensor.device}")
 
 
 def _require_fixed_tensor(name: str, tensor: Tensor) -> None:

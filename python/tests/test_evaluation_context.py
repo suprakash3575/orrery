@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Callable
+from collections.abc import Callable
 
 import pytest
 import torch
@@ -26,9 +26,7 @@ from orrery.evaluation_context import (
     [(None, ":4096:8"), (":4096:8", ":4096:8"), (":16:8", ":16:8")],
     ids=["unset becomes default", "default kept", "smaller workspace kept"],
 )
-def test_cuda_workspace_defaults_and_keeps_deterministic_values(
-    before: str | None, expected: str
-) -> None:
+def test_cuda_workspace_defaults_and_keeps_deterministic_values(before: str | None, expected: str) -> None:
     """Set the default when unset, and keep either deterministic value.
 
     Calling it a second time must change nothing, because more than one

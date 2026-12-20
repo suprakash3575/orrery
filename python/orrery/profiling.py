@@ -15,17 +15,17 @@ unprofiled run remains the source for actual throughput comparisons.
 
 from __future__ import annotations
 
-from contextlib import AbstractContextManager, nullcontext
 import csv
-from dataclasses import asdict, dataclass, fields
 import math
+from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager, nullcontext
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from time import monotonic
 from types import TracebackType
-from typing import Callable, Literal, Mapping
+from typing import Literal
 
 import torch
-
 
 # These stable names become columns in timings.csv. Each value is the total
 # number of seconds spent in that phase during one PPO update. Keeping all
@@ -306,11 +306,7 @@ class UpdateTiming:
             if field.name in _TIMING_COUNTER_FIELDS or field.name == "profiling_enabled":
                 continue
             value = getattr(self, field.name)
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or not math.isfinite(value)
-            ):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
                 raise ValueError(f"{field.name} must be finite")
             if value < 0.0:
                 raise ValueError(f"{field.name} must be non-negative")
@@ -345,9 +341,7 @@ class CSVTimingLogger:
         """Write one later update and reject duplicates or reordered rows."""
 
         if timing.update <= self._last_update:
-            raise ValueError(
-                f"timing update {timing.update} must be after {self._last_update}"
-            )
+            raise ValueError(f"timing update {timing.update} must be after {self._last_update}")
 
         # The header is written only for a new file. A resumed run appends to
         # the existing header that __init__ already validated.
@@ -384,16 +378,12 @@ class CSVTimingLogger:
                 try:
                     update = int(row["update"])
                 except (KeyError, TypeError, ValueError) as error:
-                    raise ValueError(
-                        f"invalid timing update on CSV line {line}"
-                    ) from error
+                    raise ValueError(f"invalid timing update on CSV line {line}") from error
 
                 # One row per increasing update lets readers align timings.csv
                 # with metrics.csv and detect duplicate resume output.
                 if update <= last_update:
-                    raise ValueError(
-                        "existing timing updates are not strictly increasing"
-                    )
+                    raise ValueError("existing timing updates are not strictly increasing")
                 last_update = update
             return last_update
 

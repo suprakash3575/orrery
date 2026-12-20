@@ -6,8 +6,8 @@ from collections.abc import Mapping, Sequence
 
 import numpy as np
 import pytest
-
 from conftest import OPPONENT, Outcome, run_games
+
 from orrery.env_client import (
     BODY_FEATURES,
     BODY_SLOTS,
@@ -19,7 +19,6 @@ from orrery.env_client import (
     SlotAction,
 )
 from orrery.random_agent import sample
-
 
 BATCH_SIZE = 8
 GAME_COUNT = 100
@@ -258,9 +257,7 @@ def _episode_trace(
         client.create(batch_size, (0, 1_000_000), OPPONENT)
         for episode in client.reset(list(range(batch_size))):
             active[episode.env_id] = episode.observation
-            episode_rngs[episode.env_id] = _episode_rng(
-                PYTHON_SEED, episode.seed, episode.seat
-            )
+            episode_rngs[episode.env_id] = _episode_rng(PYTHON_SEED, episode.seed, episode.seat)
 
         while True:
             # Sample all active slots normally, but record only slot 0's exact
@@ -269,19 +266,12 @@ def _episode_trace(
                 env_id: sample(observation, episode_rngs[env_id])
                 for env_id, observation in sorted(active.items())
             }
-            target_actions.append(
-                tuple(
-                    (action.launch, action.target)
-                    for action in decisions[target_env]
-                )
-            )
+            target_actions.append(tuple((action.launch, action.target) for action in decisions[target_env]))
             for result in client.step(decisions):
                 if result.env_id == target_env and result.terminated:
                     # Returning the complete action history plus outcome lets
                     # the caller compare an isolated run with a batched run.
-                    outcome = Outcome(
-                        result.seed, result.seat, result.reward, result.turn
-                    )
+                    outcome = Outcome(result.seed, result.seat, result.reward, result.turn)
                     return (tuple(target_actions), outcome), client.error_count
                 if result.terminated:
                     # Non-target games can finish earlier. Removing them must
@@ -292,9 +282,7 @@ def _episode_trace(
                     active[result.env_id] = result.observation
 
 
-def _episode_rng(
-    python_seed: int, scenario_seed: int, seat: int
-) -> np.random.Generator:
+def _episode_rng(python_seed: int, scenario_seed: int, seat: int) -> np.random.Generator:
     """Create repeatable random choices owned by one specific episode.
 
     Mixing the Python seed, board seed, and learner seat prevents other games

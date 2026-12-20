@@ -202,9 +202,15 @@ def test_correct_split_passes(tmp_path: Path) -> None:
     assert saved["passed"] is True
     assert saved["failure_count"] == 0
     assert saved["failures"] == []
-    # Each lineup is matched to its own directory, in game-mix order.
+    # Each lineup is matched to its own directory, in game-mix order, with the
+    # SHA-256 of the examples.jsonl it accepted there.
     assert saved["runs"] == [
-        {"name": lineup.name, "directory": str(run_dir)} for lineup, run_dir in zip(GAME_MIX, run_dirs)
+        {
+            "name": lineup.name,
+            "directory": str(run_dir),
+            "examples_sha256": hashlib.sha256((run_dir / "examples.jsonl").read_bytes()).hexdigest(),
+        }
+        for lineup, run_dir in zip(GAME_MIX, run_dirs)
     ]
 
     # The split's totals: 4 + 6 + 6 + 4 + 12 + 8 = 40 examples, and

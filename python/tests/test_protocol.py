@@ -7,8 +7,7 @@ from io import BytesIO
 import numpy as np
 import pytest
 
-import orrery.protocol as protocol
-
+from orrery import protocol
 
 # obs-v2 sizes written out independently of the production constants, so a
 # fixture built from them checks the codec rather than repeating it.
@@ -124,26 +123,16 @@ def _observation_wire(
 ) -> tuple[bytes, dict[str, np.ndarray]]:
     """Build all seven observation columns in documented order."""
 
-    bodies = np.arange(count * BODIES * BODY_COLUMNS, dtype="<f4").reshape(
-        count, BODIES, BODY_COLUMNS
-    )
+    bodies = np.arange(count * BODIES * BODY_COLUMNS, dtype="<f4").reshape(count, BODIES, BODY_COLUMNS)
     players = (
-        np.arange(count * PLAYERS * PLAYER_COLUMNS, dtype="<f4").reshape(
-            count, PLAYERS, PLAYER_COLUMNS
-        )
+        np.arange(count * PLAYERS * PLAYER_COLUMNS, dtype="<f4").reshape(count, PLAYERS, PLAYER_COLUMNS)
         + 1_000
     )
     body_mask = (np.arange(count * BODIES, dtype="u1") % 2).reshape(count, BODIES)
     owned_mask = (1 - body_mask).astype("u1", copy=False)
-    player_mask = (np.arange(count * PLAYERS, dtype="u1") % 2).reshape(
-        count, PLAYERS
-    )
-    target_mask = (np.arange(count * BODIES * BODIES, dtype="u1") % 2).reshape(
-        count, BODIES, BODIES
-    )
-    slot_body_id = (
-        np.arange(count * BODIES, dtype="<i4").reshape(count, BODIES) - 1
-    )
+    player_mask = (np.arange(count * PLAYERS, dtype="u1") % 2).reshape(count, PLAYERS)
+    target_mask = (np.arange(count * BODIES * BODIES, dtype="u1") % 2).reshape(count, BODIES, BODIES)
+    slot_body_id = np.arange(count * BODIES, dtype="<i4").reshape(count, BODIES) - 1
     columns = {
         "bodies": bodies,
         "players": players,
@@ -281,7 +270,7 @@ def test_encode_create_payload_counts_utf8_bytes_for_limits(
 ) -> None:
     """A multibyte name is limited by wire bytes rather than Python characters."""
 
-    monkeypatch.setattr(protocol,"MAX_OPPONENT_SIZE", 1)
+    monkeypatch.setattr(protocol, "MAX_OPPONENT_SIZE", 1)
     with pytest.raises(ValueError, match="2 UTF-8 bytes, maximum is 1"):
         protocol.encode_create_payload(1, (0, 1), "é", "train-v1")
 
@@ -297,16 +286,7 @@ def test_encode_reset_payload_sorts_ids_and_overrides() -> None:
         ],
     )
     expected = (
-        _u32(2)
-        + _u32(2)
-        + _u32(10)
-        + _u32(2)
-        + _u32(2)
-        + _i64(-5)
-        + b"\x00"
-        + _u32(10)
-        + _i64(100)
-        + b"\x01"
+        _u32(2) + _u32(2) + _u32(10) + _u32(2) + _u32(2) + _i64(-5) + b"\x00" + _u32(10) + _i64(100) + b"\x01"
     )
     assert encoded == expected
 
@@ -373,18 +353,14 @@ def test_encode_reset_payload_rejects_invalid_values(
 def test_encode_reset_payload_leaves_representable_seat_validation_to_go() -> None:
     """Seat 2 fits u8 and reaches Go's shared semantic seat validator."""
 
-    encoded = protocol.encode_reset_payload(
-        [1], [protocol.ResetOverride(1, 10, 2)]
-    )
+    encoded = protocol.encode_reset_payload([1], [protocol.ResetOverride(1, 10, 2)])
     assert encoded[-1] == 2
 
 
 def test_encode_reset_payload_leaves_override_membership_validation_to_go() -> None:
     """An unrequested override reaches Go so both protocols return one EnvError."""
 
-    encoded = protocol.encode_reset_payload(
-        [1], [protocol.ResetOverride(2, 10, 0)]
-    )
+    encoded = protocol.encode_reset_payload([1], [protocol.ResetOverride(2, 10, 0)])
 
     # The final override row proves that Python preserved the representable
     # request instead of replacing Go's structured validation with ValueError.
@@ -422,9 +398,7 @@ def test_encode_step_payload_fast_array_path_sorts_rows_with_ids() -> None:
     targets = np.stack((row_ten, row_two))
 
     encoded = protocol.encode_step_payload(targets, env_ids=[10, 2])
-    expected = protocol.encode_step_payload(
-        {10: row_ten.tolist(), 2: row_two.tolist()}
-    )
+    expected = protocol.encode_step_payload({10: row_ten.tolist(), 2: row_two.tolist()})
 
     assert encoded == expected
 
@@ -588,12 +562,7 @@ def test_complete_request_frames_match_the_frozen_wire_contract() -> None:
     # This prevents the assertion from merely framing bytes produced by the
     # same production payload encoder that the test is meant to verify.
     create_payload = (
-        _u32(2)
-        + _i64(10)
-        + _i64(20)
-        + _i64(3)
-        + _wire_string(b"idle-v1")
-        + _wire_string(b"train-v1")
+        _u32(2) + _i64(10) + _i64(20) + _i64(3) + _wire_string(b"idle-v1") + _wire_string(b"train-v1")
     )
     reset_payload = _u32(1) + _u32(2) + _u32(0)
     step_payload = _u32(1) + _u32(2) + bytes((0xFF,)) * BODIES
@@ -646,13 +615,9 @@ def test_decode_create_response_rejects_incompatible_or_malformed_metadata() -> 
     """Schema, UTF-8, and complete consumption are mandatory."""
 
     with pytest.raises(protocol.ProtocolError, match="schema is 'obs-v1'"):
-        protocol.decode_create_response(
-            _create_response_wire(schema=b"obs-v1")
-        )
+        protocol.decode_create_response(_create_response_wire(schema=b"obs-v1"))
     with pytest.raises(protocol.ProtocolError, match="not valid UTF-8"):
-        protocol.decode_create_response(
-            _create_response_wire(schema=b"\xff")
-        )
+        protocol.decode_create_response(_create_response_wire(schema=b"\xff"))
     with pytest.raises(protocol.ProtocolError, match="1 trailing bytes"):
         protocol.decode_create_response(_create_response_wire() + b"x")
 
@@ -674,9 +639,7 @@ def test_decode_create_response_requires_the_obs_v2_dimensions(
     """Any size other than the decoder's own stops before an observation is read."""
 
     with pytest.raises(protocol.ProtocolError, match=message):
-        protocol.decode_create_response(
-            _create_response_wire(dimensions=dimensions)
-        )
+        protocol.decode_create_response(_create_response_wire(dimensions=dimensions))
 
 
 @pytest.mark.parametrize(
@@ -850,7 +813,7 @@ def test_decode_step_response_vectorizes_numpy_expected_ids(
     def fail_if_called(*_args: object, **_kwargs: object) -> list[int]:
         raise AssertionError("NumPy expected IDs used the sequence validator")
 
-    monkeypatch.setattr(protocol,"_checked_sorted_env_ids", fail_if_called)
+    monkeypatch.setattr(protocol, "_checked_sorted_env_ids", fail_if_called)
     decoded = protocol.decode_step_response(
         _step_response_wire((3, 9)),
         expected_env_ids=np.asarray([9, 3], dtype=np.int64),
@@ -873,11 +836,7 @@ def test_decode_step_response_rejects_invalid_seats_and_rewards() -> None:
     """Invalid learner seats and non-finite rewards stop before model use."""
 
     seat_payload = bytearray(_step_response_wire())
-    seat_offset = (
-        protocol.STEP_RESPONSE_PREFIX_BYTES
-        + protocol.UINT32_BYTES
-        + protocol.INT64_BYTES
-    )
+    seat_offset = protocol.STEP_RESPONSE_PREFIX_BYTES + protocol.UINT32_BYTES + protocol.INT64_BYTES
     # Seat 3 is the highest a four-player map can assign.
     seat_payload[seat_offset] = 3
     decoded = protocol.decode_step_response(
@@ -897,13 +856,10 @@ def test_decode_step_response_rejects_invalid_seats_and_rewards() -> None:
         )
 
     reward_payload = bytearray(_step_response_wire())
-    reward_offset = (
-        protocol.STEP_RESPONSE_PREFIX_BYTES
-        + protocol.RESET_IDENTITY_BYTES_PER_ENVIRONMENT
-    )
-    reward_payload[
-        reward_offset : reward_offset + protocol.FLOAT32_BYTES
-    ] = np.asarray([float("nan")], dtype="<f4").tobytes()
+    reward_offset = protocol.STEP_RESPONSE_PREFIX_BYTES + protocol.RESET_IDENTITY_BYTES_PER_ENVIRONMENT
+    reward_payload[reward_offset : reward_offset + protocol.FLOAT32_BYTES] = np.asarray(
+        [float("nan")], dtype="<f4"
+    ).tobytes()
     with pytest.raises(
         protocol.ProtocolError,
         match="step rewards contains non-finite value",
@@ -932,9 +888,7 @@ def test_decode_step_response_requires_end_reasons_to_agree_with_terminated(
     """An end reason is known and nonzero exactly where the episode terminated."""
 
     env_ids = (3, 5, 9)[: len(terminated)]
-    payload = _step_response_wire(
-        env_ids, terminated=terminated, end_reasons=end_reasons
-    )
+    payload = _step_response_wire(env_ids, terminated=terminated, end_reasons=end_reasons)
     if message is None:
         decoded = protocol.decode_step_response(payload, expected_env_ids=env_ids)
         np.testing.assert_array_equal(decoded.end_reasons, end_reasons)
@@ -1000,9 +954,7 @@ def test_decode_step_response_rejects_non_finite_observations(
 
     payload = bytearray(_step_response_wire())
     value_offset = (
-        protocol.STEP_RESPONSE_PREFIX_BYTES
-        + protocol.STEP_RESULT_BYTES_PER_ENVIRONMENT
-        + observation_offset
+        protocol.STEP_RESPONSE_PREFIX_BYTES + protocol.STEP_RESULT_BYTES_PER_ENVIRONMENT + observation_offset
     )
     payload[value_offset : value_offset + protocol.FLOAT32_BYTES] = np.asarray(
         [bad_value], dtype="<f4"
@@ -1078,7 +1030,7 @@ def test_fixed_column_decoder_rejects_oversized_payload_directly(
 
     # Lower the cap instead of allocating more than 64 MiB for this focused
     # unit test. A valid empty step payload is four bytes and now exceeds it.
-    monkeypatch.setattr(protocol,"MAX_PAYLOAD_SIZE", 3)
+    monkeypatch.setattr(protocol, "MAX_PAYLOAD_SIZE", 3)
     with pytest.raises(protocol.ProtocolError, match="maximum is 3"):
         protocol.decode_step_response(
             _u32(0),
@@ -1164,7 +1116,7 @@ def test_encode_frame_rejects_invalid_type_and_oversized_payload(
         )
 
     # Lower the limit for this test instead of allocating a 64 MiB object.
-    monkeypatch.setattr(protocol,"MAX_PAYLOAD_SIZE", 2)
+    monkeypatch.setattr(protocol, "MAX_PAYLOAD_SIZE", 2)
     with pytest.raises(protocol.ProtocolError, match="maximum is 2"):
         protocol.encode_frame(protocol.MessageType.RESET_REQUEST, b"abc")
 
@@ -1240,7 +1192,7 @@ def test_read_frame_rejects_oversized_declared_payload(
 ) -> None:
     """The declared size is checked before Python attempts to read its payload."""
 
-    monkeypatch.setattr(protocol,"MAX_PAYLOAD_SIZE", 2)
+    monkeypatch.setattr(protocol, "MAX_PAYLOAD_SIZE", 2)
     with pytest.raises(protocol.ProtocolError, match="maximum is 2"):
         protocol.read_frame(BytesIO(_frame(0x81, declared_size=3)))
 
@@ -1292,15 +1244,11 @@ def test_read_response_frame_rejects_malformed_error_payload(
     """Malformed error details cannot masquerade as a valid Go rejection."""
 
     with pytest.raises(protocol.ProtocolError, match=message):
-        protocol.read_response_frame(
-            BytesIO(wire), protocol.MessageType.STEP_REQUEST
-        )
+        protocol.read_response_frame(BytesIO(wire), protocol.MessageType.STEP_REQUEST)
 
 
 def test_read_response_frame_requires_a_request_message_type() -> None:
     """Callers cannot ask for the response paired with another response."""
 
     with pytest.raises(ValueError, match="is not an env-v3 request type"):
-        protocol.read_response_frame(
-            BytesIO(b""), protocol.MessageType.STEP_RESPONSE
-        )
+        protocol.read_response_frame(BytesIO(b""), protocol.MessageType.STEP_RESPONSE)

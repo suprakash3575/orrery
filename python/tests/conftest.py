@@ -2,22 +2,21 @@
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-import subprocess
 
 import pytest
 
-from orrery.evaluation_context import configure_cuda_workspace
 from orrery.env_client import (
     END_ONGOING,
-    EnvClient,
-    Episode,
     REPOSITORY_ROOT,
     SCHEDULE_TRAIN_V2,
+    EnvClient,
+    Episode,
     SlotAction,
 )
-
+from orrery.evaluation_context import configure_cuda_workspace
 
 # cuBLAS reads its workspace setting when it first starts. GPU tests share one
 # process, so fix it once here, before any test can touch CUDA; the entry
@@ -173,10 +172,7 @@ def run_games(
         while active:
             # Building a new dictionary in sorted order gives every controller
             # the same stable mapping between environment IDs and batch rows.
-            ordered_active = {
-                env_id: active[env_id]
-                for env_id in sorted(active)
-            }
+            ordered_active = {env_id: active[env_id] for env_id in sorted(active)}
             decisions = decide(ordered_active)
             assert set(decisions) == set(active)
 
@@ -191,9 +187,7 @@ def run_games(
                 # The end reason and terminated flag describe the same fact.
                 assert (result.end_reason != END_ONGOING) == result.terminated
                 if result.terminated:
-                    outcomes.append(
-                        Outcome(result.seed, result.seat, result.reward, result.turn)
-                    )
+                    outcomes.append(Outcome(result.seed, result.seat, result.reward, result.turn))
                     del active[result.env_id]
                     finished_ids.append(result.env_id)
                 else:

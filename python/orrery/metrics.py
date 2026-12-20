@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import csv
-from dataclasses import asdict, dataclass, fields
 import math
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
+
 import torch
 from torch import Tensor
 
@@ -40,7 +41,11 @@ class TrainingMetrics:
 
     def __post_init__(self) -> None:
         integer_fields = (
-            "update", "environment_steps", "wins", "losses", "draws",
+            "update",
+            "environment_steps",
+            "wins",
+            "losses",
+            "draws",
             "illegal_action_count",
         )
         for name in integer_fields:
@@ -57,21 +62,27 @@ class TrainingMetrics:
         for name in ("win_rate", "loss_rate", "draw_rate", "clip_fraction", "no_launch_rate"):
             if not 0.0 <= getattr(self, name) <= 1.0:
                 raise ValueError(f"{name} must be in [0, 1]")
-        if min(
-            self.mean_episode_length,
-            self.launch_entropy,
-            self.target_entropy,
-            self.mean_gradient_norm,
-            self.max_gradient_norm,
-            self.launches_per_episode,
-            self.environment_steps_per_second,
-        ) < 0.0:
+        if (
+            min(
+                self.mean_episode_length,
+                self.launch_entropy,
+                self.target_entropy,
+                self.mean_gradient_norm,
+                self.max_gradient_norm,
+                self.launches_per_episode,
+                self.environment_steps_per_second,
+            )
+            < 0.0
+        ):
             raise ValueError("length, entropy, gradient, launch, and throughput metrics must be non-negative")
         games = self.wins + self.losses + self.draws
         rates = (self.win_rate, self.loss_rate, self.draw_rate)
         if games:
             expected = (self.wins / games, self.losses / games, self.draws / games)
-            if any(not math.isclose(actual, want, abs_tol=1e-6) for actual, want in zip(rates, expected, strict=True)):
+            if any(
+                not math.isclose(actual, want, abs_tol=1e-6)
+                for actual, want in zip(rates, expected, strict=True)
+            ):
                 raise ValueError("win, loss, and draw rates must match their counts")
         elif any(rates):
             raise ValueError("win, loss, and draw rates must be zero when no games finished")
@@ -79,7 +90,8 @@ class TrainingMetrics:
 
 _FIELD_NAMES = tuple(field.name for field in fields(TrainingMetrics))
 _FLOAT_FIELDS = tuple(
-    name for name in _FIELD_NAMES
+    name
+    for name in _FIELD_NAMES
     if name not in {"update", "environment_steps", "wins", "losses", "draws", "illegal_action_count"}
 )
 
@@ -98,9 +110,7 @@ class CSVMetricLogger:
         """Append one later update; duplicate or reordered rows fail."""
 
         if metrics.update <= self._last_update:
-            raise ValueError(
-                f"metrics update {metrics.update} must be after {self._last_update}"
-            )
+            raise ValueError(f"metrics update {metrics.update} must be after {self._last_update}")
         write_header = not self.path.exists()
         with self.path.open("a", newline="") as destination:
             writer = csv.DictWriter(destination, fieldnames=_FIELD_NAMES)
