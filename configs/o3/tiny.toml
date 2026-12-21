@@ -1,6 +1,6 @@
 # A few updates of a tiny random model on the CPU. It tests that the training
 # loop runs, not that anything useful is learned. Every field is explained on
-# RunConfig in python/orrery/llm/sft.py. Paths are read from this file's folder.
+# RunConfig in python/orrery/llm/sft_config.py. Paths are read from this file's folder.
 model = "tiny"
 train_report = "../../runs/o2/reports/train/split-report.json"
 validation_report = "../../runs/o2/reports/validation/split-report.json"

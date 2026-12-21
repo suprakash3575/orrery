@@ -5,7 +5,6 @@ from __future__ import annotations
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
 
 import pytest
 
@@ -18,9 +17,6 @@ from orrery.env_client import (
     SlotAction,
 )
 from orrery.evaluation_context import configure_cuda_workspace
-from orrery.llm.data import Example
-from orrery.llm.models import build_tiny_model
-from orrery.llm.sequence import build_training_sequence
 
 # cuBLAS reads its workspace setting when it first starts. GPU tests share one
 # process, so fix it once here, before any test can touch CUDA; the entry
@@ -99,56 +95,6 @@ def stub_tokenizer() -> StubTokenizer:
     """Give each test a fresh stub, so recorded calls never carry over."""
 
     return StubTokenizer()
-
-
-class CharTokenizer:
-    """A stand-in whose token IDs are small enough for the tiny model.
-
-    StubTokenizer's IDs are Unicode numbers, which have no upper limit. A
-    model has one place per ID, so this one numbers the 95 printable ASCII
-    characters 0 to 94, the newline 95, and its end token 96.
-    """
-
-    def __init__(self) -> None:
-        self.name_or_path = "char-stand-in"
-        characters = [chr(code) for code in range(32, 127)] + ["\n"]
-        self.ids = {character: i for i, character in enumerate(characters)}
-        self.eos_token_id = len(characters)
-
-    def __len__(self) -> int:
-        """Return the vocabulary's size, end token included, as the real one does."""
-
-        return len(self.ids) + 1
-
-    def encode(self, text: str, add_special_tokens: bool = True) -> list[int]:
-        """Return one ID per character."""
-
-        return [self.ids[character] for character in text]
-
-
-@pytest.fixture
-def char_tokenizer() -> CharTokenizer:
-    """Give each test the stand-in tokenizer that fits the tiny model."""
-
-    return CharTokenizer()
-
-
-@pytest.fixture
-def tiny(char_tokenizer: CharTokenizer) -> Any:
-    """Give each test its own tiny random Qwen3. Needs the `llm` group."""
-
-    return build_tiny_model(vocab_size=len(char_tokenizer), seed=0)
-
-
-@pytest.fixture
-def make_example(char_tokenizer: CharTokenizer) -> Callable[[str, str], Example]:
-    """Give a function that builds an Example from text, as load_examples() does."""
-
-    def build(board: str, move: str) -> Example:
-        sequence = build_training_sequence(char_tokenizer, board, move)
-        return Example(0, 0, 0, sequence.input_ids, sequence.first_answer_token)
-
-    return build
 
 
 @pytest.fixture(scope="session")

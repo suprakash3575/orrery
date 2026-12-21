@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from .tokenizer import TOKENIZER_REPO, TOKENIZER_REVISION
 
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     # Only for the type hint: importing torch here would make every import of
     # this module load torch, which the pins alone don't need.
     import torch
+    from transformers import Qwen3ForCausalLM
 
 # TINY_MODEL is the name a run config uses for build_tiny_model()'s stand-in.
 # It isn't a pin: its weights are random, not loaded from an upload.
@@ -56,6 +57,8 @@ def _index_by_label(pins: Iterable[ModelPin]) -> dict[str, ModelPin]:
     """
     by_label: dict[str, ModelPin] = {}
     for pin in pins:
+        if pin.label == TINY_MODEL:
+            raise ValueError(f"label {TINY_MODEL!r} is reserved for the random test model")
         if pin.label in by_label:
             raise ValueError(f"two model pins share the label {pin.label!r}")
         by_label[pin.label] = pin
@@ -119,7 +122,18 @@ class Models:
         )
 
 
-def load_model(pin: ModelPin, dtype: torch.dtype) -> Any:
+def resolve_training_model(label: str) -> ModelPin | None:
+    """Return the pinned upload, or None to build the random test model."""
+
+    if label == TINY_MODEL:
+        return None
+    try:
+        return Models.get(label)
+    except KeyError as err:
+        raise ValueError(f"{err.args[0]} or {TINY_MODEL!r} for tests") from err
+
+
+def load_model(pin: ModelPin, dtype: torch.dtype) -> Qwen3ForCausalLM:
     """Load a pinned model, with its weights in the given number format.
 
     The weights are downloaded on first use and cached by huggingface_hub,
@@ -129,12 +143,16 @@ def load_model(pin: ModelPin, dtype: torch.dtype) -> Any:
 
     # Imported here, not at the top of the file, so importing this module
     # never needs transformers (see the module docstring).
-    from transformers import AutoModelForCausalLM
+    from transformers import AutoModelForCausalLM, Qwen3ForCausalLM
 
-    return AutoModelForCausalLM.from_pretrained(pin.repo, revision=pin.revision, dtype=dtype)
+    model = AutoModelForCausalLM.from_pretrained(pin.repo, revision=pin.revision, dtype=dtype)
+    # The answer-only forward pass calls Qwen3's body and output layer separately.
+    if not isinstance(model, Qwen3ForCausalLM):
+        raise TypeError(f"{pin.repo} loaded {type(model).__name__}, expected Qwen3ForCausalLM")
+    return model
 
 
-def build_tiny_model(vocab_size: int, seed: int) -> Any:
+def build_tiny_model(vocab_size: int, seed: int) -> Qwen3ForCausalLM:
     """Build a two-layer Qwen3 with random weights, in fp32, to test the loop.
 
     It is the same kind of model as the real ones, only far smaller, so the
@@ -146,23 +164,48 @@ def build_tiny_model(vocab_size: int, seed: int) -> Any:
     import torch
     from transformers import Qwen3Config, Qwen3ForCausalLM
 
-    # The weights are drawn at random, so fix the seed: the same seed always
-    # gives the same model, and so the same test results.
-    torch.manual_seed(seed)
+    # Keep the same building blocks as the larger Qwen3 models, but make
+    # them small enough to test a training step on the CPU.
     config = Qwen3Config(
+        # Each token ID needs an input entry and a possible output score.
+        # A vocabulary of 97 covers IDs 0 through 96.
         vocab_size=vocab_size,
+        # Each layer passes 64 numbers per token to the next layer.
         hidden_size=64,
+        # The feed-forward network processes each token separately. It
+        # expands those 64 numbers to 128, then reduces them back to 64.
         intermediate_size=128,
+        # Each of the two layers first combines information across tokens
+        # using attention, then applies its own feed-forward network.
         num_hidden_layers=2,
+        # Four attention heads independently decide how much weight to
+        # give each token seen so far, including the current one.
         num_attention_heads=4,
+        # Heads compare queries with keys to choose how to mix values.
+        # With 4 heads and 2 sets of keys and values, each pair of heads
+        # shares one set but still makes its own queries.
         num_key_value_heads=2,
+        # Each head returns 16 numbers per token. Joining the four
+        # outputs gives 4 × 16 = 64 numbers before the output projection.
         head_dim=16,
+        # Store weights as 32-bit floats so small updates keep more precision.
         dtype=torch.float32,
     )
-    return Qwen3ForCausalLM(config)
+    # Building the model should give repeatable weights without changing
+    # which random number the caller gets next. fork_rng saves the CPU
+    # random number generator's state on entry and restores it when we
+    # leave the block, even through a return or an exception.
+    #
+    # We build the weights on the CPU, so devices=[] skips saving any GPU
+    # generators. load_for_training moves the finished model to its device.
+    with torch.random.fork_rng(devices=[]), torch.device("cpu"):
+        # Seed only the CPU generator. torch.manual_seed would also reset
+        # the GPU generators, whose states we didn't save.
+        torch.default_generator.manual_seed(seed)
+        return Qwen3ForCausalLM(config)
 
 
-def load_for_training(label: str, vocab_size: int, seed: int, device: str) -> Any:
+def load_for_training(label: str, vocab_size: int, seed: int, device: str) -> Qwen3ForCausalLM:
     """Return the model a run config names, on the device and ready to train.
 
     vocab_size and seed are used by the tiny model only: a pinned model's
@@ -171,13 +214,14 @@ def load_for_training(label: str, vocab_size: int, seed: int, device: str) -> An
 
     import torch
 
-    if label == TINY_MODEL:
+    pin = resolve_training_model(label)
+    if pin is None:
         model = build_tiny_model(vocab_size, seed)
     else:
         # fp32 stores each weight in 32 bits, bf16 in 16. Near 1.0, bf16's
         # next number up is 1.0078, so adding an update of 0.001 rounds
         # straight back to 1.0 and the weight never moves. fp32 keeps it.
-        model = load_model(Models.get(label), torch.float32)
+        model = load_model(pin, torch.float32)
     model.to(device)
     # from_pretrained() returns the model in evaluation mode, which turns off
     # training-only behaviour such as dropout.
