@@ -202,8 +202,10 @@ sft-check:
 	@printf '== split check: %s\n' '$(SPLIT)'
 	cd python && $(UV) run python -m scripts.check_sft_split --split $(SPLIT) --out $(abspath $(SFT_OUT)) $(SFT_RUN_DIRS)
 
+# python-test includes the llm group: the SFT tests build a tiny Qwen3 model,
+# which needs transformers. No test downloads a model or a tokenizer.
 python-test:
-	cd python && $(UV) run pytest
+	cd python && $(UV) run --group llm pytest
 
 # python-lint fixes what ruff can, and reports what is left. `ruff check
 # --fix` applies ruff's safe fixes, then `ruff format` rewrites the layout.

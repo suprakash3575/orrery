@@ -8,9 +8,9 @@ manifest names.
 Every script that loads a model goes through Models, never a model name typed
 somewhere else, so there is one place to change if a pin ever moves.
 
-Importing this module does not import transformers: only load_model() does.
-Code that needs just the pins, such as the CI tests, therefore runs without
-the optional `llm` dependency group.
+Importing this module does not import transformers: only the functions that
+build or load a model do. Code that needs just the pins therefore runs
+without the optional `llm` dependency group.
 """
 
 from __future__ import annotations
@@ -25,6 +25,10 @@ if TYPE_CHECKING:
     # Only for the type hint: importing torch here would make every import of
     # this module load torch, which the pins alone don't need.
     import torch
+
+# TINY_MODEL is the name a run config uses for build_tiny_model()'s stand-in.
+# It isn't a pin: its weights are random, not loaded from an upload.
+TINY_MODEL = "tiny"
 
 
 @dataclass(frozen=True)
@@ -128,3 +132,54 @@ def load_model(pin: ModelPin, dtype: torch.dtype) -> Any:
     from transformers import AutoModelForCausalLM
 
     return AutoModelForCausalLM.from_pretrained(pin.repo, revision=pin.revision, dtype=dtype)
+
+
+def build_tiny_model(vocab_size: int, seed: int) -> Any:
+    """Build a two-layer Qwen3 with random weights, in fp32, to test the loop.
+
+    It is the same kind of model as the real ones, only far smaller, so the
+    training loop can run on a CPU in seconds with nothing downloaded.
+    vocab_size must be at least the tokenizer's size, so that every token ID
+    has a place in the model.
+    """
+
+    import torch
+    from transformers import Qwen3Config, Qwen3ForCausalLM
+
+    # The weights are drawn at random, so fix the seed: the same seed always
+    # gives the same model, and so the same test results.
+    torch.manual_seed(seed)
+    config = Qwen3Config(
+        vocab_size=vocab_size,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=16,
+        dtype=torch.float32,
+    )
+    return Qwen3ForCausalLM(config)
+
+
+def load_for_training(label: str, vocab_size: int, seed: int, device: str) -> Any:
+    """Return the model a run config names, on the device and ready to train.
+
+    vocab_size and seed are used by the tiny model only: a pinned model's
+    vocabulary and weights come from its upload.
+    """
+
+    import torch
+
+    if label == TINY_MODEL:
+        model = build_tiny_model(vocab_size, seed)
+    else:
+        # fp32 stores each weight in 32 bits, bf16 in 16. Near 1.0, bf16's
+        # next number up is 1.0078, so adding an update of 0.001 rounds
+        # straight back to 1.0 and the weight never moves. fp32 keeps it.
+        model = load_model(Models.get(label), torch.float32)
+    model.to(device)
+    # from_pretrained() returns the model in evaluation mode, which turns off
+    # training-only behaviour such as dropout.
+    model.train()
+    return model

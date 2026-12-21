@@ -1,0 +1,25 @@
+# A few updates of a tiny random model on the CPU. It tests that the training
+# loop runs, not that anything useful is learned. Every field is explained on
+# RunConfig in python/orrery/llm/sft.py. Paths are read from this file's folder.
+model = "tiny"
+train_report = "../../runs/o2/reports/train/split-report.json"
+validation_report = "../../runs/o2/reports/validation/split-report.json"
+seed = 1
+# At least the longest example (4,911 tokens in today's split), because an
+# example is never cut short to fit a batch.
+token_budget = 25000
+tokens_per_update = 50000
+epochs = 1
+learning_rate = 1e-3
+warmup_updates = 2
+weight_decay = 0.0
+method = "full"
+precision = "fp32"
+device = "cpu"
+answer_cap = 106
+eval_boards_per_call = 8
+timers = true
+out_dir = "../../runs/o3/tiny"
+# Limits for a short test run. A real run sets both to 0, meaning no limit.
+max_updates = 3
+validation_limit = 16
