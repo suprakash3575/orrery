@@ -1,0 +1,294 @@
+"""Tests for the SFT training loop's pieces (orrery/llm/sft.py, and loading in models.py)."""
+
+from __future__ import annotations
+
+import random
+import re
+from pathlib import Path
+from typing import TYPE_CHECKING, ClassVar
+
+import pytest
+import torch
+from torch.nn.functional import cross_entropy
+
+from orrery.env_client import REPOSITORY_ROOT
+from orrery.llm import models
+from orrery.llm.data import Example, make_batch
+from orrery.llm.models import Models, build_tiny_model, load_for_training
+from orrery.llm.sequence import build_training_sequence
+from orrery.llm.sft import answer_logits, load_config, seed_everything, to_tensors
+from orrery.llm.sft_config import parse_config
+
+if TYPE_CHECKING:
+    from transformers import Qwen3ForCausalLM
+
+TINY_CONFIG = REPOSITORY_ROOT / "configs" / "o3" / "tiny.toml"
+
+
+def write_config(path: Path, key: str, line: str) -> None:
+    """Write tiny.toml to path with one key's line swapped for another line."""
+
+    kept = [row for row in TINY_CONFIG.read_text().splitlines() if row.partition("=")[0].strip() != key]
+    path.write_text("\n".join([*kept, line]) + "\n")
+
+
+# 2.1 The run config
+
+
+def test_tiny_config_loads():
+    cfg, data = load_config(TINY_CONFIG)
+    assert data == TINY_CONFIG.read_bytes()
+    assert cfg.model == "tiny"
+    reports = REPOSITORY_ROOT / "runs" / "o2" / "reports"
+    assert cfg.train_report == (reports / "train" / "split-report.json").resolve()
+    assert cfg.validation_report == (reports / "validation" / "split-report.json").resolve()
+    # Read from the config's folder, not from wherever the tests run.
+    assert cfg.out_dir == (REPOSITORY_ROOT / "runs" / "o3" / "tiny").resolve()
+
+
+@pytest.mark.parametrize("seed", [-(2**63), 2**64 - 1])
+def test_config_accepts_torch_seed_boundaries(tmp_path, seed):
+    path = tmp_path / "run.toml"
+    write_config(path, "seed", f"seed = {seed}")
+    cfg, _ = load_config(path)
+    assert cfg.seed == seed
+
+
+def test_config_accepts_pinned_model(tmp_path):
+    path = tmp_path / "run.toml"
+    write_config(path, "model", 'model = "1.7b"')
+    cfg, _ = load_config(path)
+    assert cfg.model == "1.7b"
+
+
+def test_config_preserves_absolute_paths(tmp_path):
+    path = tmp_path / "run.toml"
+    target = tmp_path / "output"
+    write_config(path, "out_dir", f'out_dir = "{target.as_posix()}"')
+    cfg, _ = load_config(path)
+    assert cfg.out_dir == target.resolve()
+
+
+def test_config_can_be_inspected_without_the_training_device(tmp_path, monkeypatch):
+    path = tmp_path / "run.toml"
+    write_config(path, "device", 'device = "cuda"')
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    assert parse_config(path.read_bytes(), path).device == "cuda"
+    with pytest.raises(ValueError, match="device 'cuda' isn't available"):
+        load_config(path)
+
+
+def test_config_takes_a_whole_number_where_a_float_is_meant(tmp_path):
+    path = tmp_path / "run.toml"
+    write_config(path, "weight_decay", "weight_decay = 0")
+    cfg, _ = load_config(path)
+    assert type(cfg.weight_decay) is float
+
+
+@pytest.mark.parametrize(
+    ("line", "complaint"),
+    [
+        (f"seed = {-(2**63) - 1}", "seed must be between"),
+        (f"seed = {2**64}", "seed must be between"),
+        ('train_report = ""', "train_report must be a non-empty path"),
+        ('out_dir = "   "', "out_dir must be a non-empty path"),
+        ("validation_report = 1", "wrong type for validation_report"),
+        ("learning_rate = " + "9" * 320, "learning_rate is too large for a float"),
+        ("weight_decay = nan", "weight_decay must be a finite number"),
+        ("weight_decay = inf", "weight_decay must be a finite number"),
+        ("epochs = true", "wrong type for epochs"),  # a bool is not a count
+        ("max_updates = 1.5", "wrong type for max_updates"),
+        ("timers = 1", "wrong type for timers"),
+        ("learning_rate = true", "wrong type for learning_rate"),
+        ("epochs = 0", "epochs must be at least 1"),
+        ("warmup_updates = -1", "warmup_updates can't be negative"),
+        ("learning_rate = 0.0", "learning_rate must be a finite number above 0"),
+        ("learning_rate = nan", "learning_rate must be a finite number above 0"),
+        ("learning_rate = inf", "learning_rate must be a finite number above 0"),
+        ("weight_decay = -0.1", "weight_decay must be a finite number, 0 or above"),
+        ('method = "lora"', "method 'lora' isn't supported yet"),
+        ('precision = "fp16"', "precision must be 'bf16' or 'fp32'"),
+        ('model = "7b"', "no model pin '7b'"),
+        ('device = "tpu"', "unknown device 'tpu'"),
+        # A misspelt key: swapped in for nothing, so it is one key too many.
+        ("epoch = 1", "unknown keys ['epoch'], missing keys []"),
+    ],
+)
+def test_config_refuses_bad_values(tmp_path, line, complaint):
+    path = tmp_path / "run.toml"
+    write_config(path, line.split(" = ")[0], line)
+    with pytest.raises(ValueError, match=re.escape(complaint)):
+        load_config(path)
+
+
+def test_config_refuses_a_missing_key(tmp_path):
+    path = tmp_path / "run.toml"
+    write_config(path, "seed", "")
+    with pytest.raises(ValueError, match=re.escape("missing keys ['seed']")):
+        load_config(path)
+
+
+# 2.2 Loading the model, and seeding
+
+
+def test_tiny_model_loads_in_fp32_ready_to_train():
+    model = load_for_training("tiny", vocab_size=50, seed=0, device="cpu")
+    assert {p.dtype for p in model.parameters()} == {torch.float32}
+    assert model.training
+
+
+def test_pinned_model_is_loaded_in_fp32_ready_to_train(monkeypatch):
+    # Stands in for the download: records what was asked for, and returns a
+    # model in evaluation mode, as from_pretrained() does.
+    asked = []
+
+    def fake_load_model(pin, dtype):
+        asked.append((pin, dtype))
+        return build_tiny_model(vocab_size=50, seed=0).eval()
+
+    monkeypatch.setattr(models, "load_model", fake_load_model)
+    model = load_for_training("1.7b", vocab_size=50, seed=0, device="cpu")
+    assert asked == [(Models.get("1.7b"), torch.float32)]
+    assert model.training
+
+
+def test_pinned_model_rejects_an_incompatible_architecture(monkeypatch):
+    from transformers import AutoModelForCausalLM
+
+    monkeypatch.setattr(AutoModelForCausalLM, "from_pretrained", lambda *args, **kwargs: object())
+    with pytest.raises(TypeError, match="expected Qwen3ForCausalLM"):
+        models.load_model(Models.get("1.7b"), torch.float32)
+
+
+def test_tiny_model_repeats_with_its_seed():
+    first, same, other = (build_tiny_model(50, seed).lm_head.weight for seed in (0, 0, 1))
+    assert torch.equal(first, same)
+    assert not torch.equal(first, other)
+
+
+def test_tiny_initialization_preserves_the_callers_random_state():
+    before = torch.get_rng_state()
+    build_tiny_model(50, seed=0)
+    assert torch.equal(before, torch.get_rng_state())
+
+
+def test_seed_everything_repeats_random_draws():
+    def draws(seed):
+        seed_everything(seed)
+        return random.random(), torch.rand(3).tolist()
+
+    assert draws(5) == draws(5)
+    assert draws(5) != draws(6)
+
+
+# 2.3 The forward pass
+
+
+class AsciiTokenizer:
+    """Keep token IDs small enough for a tiny vocabulary.
+
+    Printable ASCII uses IDs 0 to 94, newline gets 95 and the end token gets 96.
+    """
+
+    name_or_path = "ascii-stand-in"
+    _ids: ClassVar[dict[str, int]] = {chr(code): code - 32 for code in range(32, 127)}
+    _ids["\n"] = len(_ids)
+    eos_token_id = len(_ids)
+
+    def __len__(self) -> int:
+        return len(self._ids) + 1
+
+    def encode(self, text: str, add_special_tokens: bool = True) -> list[int]:
+        return [self._ids[character] for character in text]
+
+
+@pytest.fixture
+def tiny() -> Qwen3ForCausalLM:
+    """Each test gets its own model so gradients and hooks stay local."""
+
+    return build_tiny_model(vocab_size=len(AsciiTokenizer()), seed=0)
+
+
+def make_example(board: str, move: str) -> Example:
+    sequence = build_training_sequence(AsciiTokenizer(), board, move)
+    return Example(
+        seed=0,
+        seat=0,
+        turn=0,
+        input_ids=sequence.input_ids,
+        first_answer_token=sequence.first_answer_token,
+    )
+
+
+def test_to_tensors_preserves_padded_rows_and_mask_types():
+    batch = make_batch([make_example("a", "b"), make_example("long", "cd")], pad_id=0)
+    tensors = to_tensors(batch, "cpu")
+    assert tensors.input_ids.dtype == torch.long
+    assert tensors.attention_mask.dtype == torch.long
+    assert tensors.loss_mask.dtype == torch.bool
+    assert tensors.input_ids.tolist() == batch.input_ids
+    assert tensors.attention_mask.tolist() == batch.attention_mask
+    assert tensors.loss_mask.tolist() == batch.loss_mask
+
+
+def test_answer_logits_score_the_token_before_each_graded_one(tiny):
+    # Different lengths, so the first row is padded.
+    batch = make_batch([make_example("ab", "c"), make_example("abcd", "ef")], pad_id=0)
+    tensors = to_tensors(batch, "cpu")
+    logits, targets = answer_logits(tiny, tensors)
+
+    # Worked out one position at a time from the whole model's logits, with
+    # none of answer_logits()'s slicing, so one shared mistake can't pass:
+    # the token at t is predicted by the logits at t - 1.
+    full = tiny(input_ids=tensors.input_ids, attention_mask=tensors.attention_mask).logits
+    graded = [
+        (row, t) for row, mask in enumerate(batch.loss_mask) for t, is_graded in enumerate(mask) if is_graded
+    ]
+    assert len(graded) == 5  # c and its end token, then e, f and their end token
+    assert targets.tolist() == [batch.input_ids[row][t] for row, t in graded]
+    torch.testing.assert_close(logits, torch.stack([full[row, t - 1] for row, t in graded]))
+
+
+def test_answer_logits_skip_ungraded_positions_and_the_cache(tiny):
+    # The two memory savings don't change the result, so watch what each part
+    # of the model is given and returns instead.
+    head_inputs, body_outputs = [], []
+    tiny.lm_head.register_forward_hook(lambda module, args, output: head_inputs.append(args[0]))
+    tiny.model.register_forward_hook(lambda module, args, output: body_outputs.append(output))
+
+    batch = make_batch([make_example("a long board", "c")], pad_id=0)
+    answer_logits(tiny, to_tensors(batch, "cpu"))
+
+    [states], [body] = head_inputs, body_outputs
+    assert states.shape[0] == 2  # c and the end token, not the whole board
+    assert body.past_key_values is None
+
+
+def test_answer_only_loss_and_gradients_match_full_model(tiny):
+    batch = make_batch([make_example("ab", "c"), make_example("abcd", "ef")], pad_id=0)
+    tensors = to_tensors(batch, "cpu")
+
+    # Qwen shifts labels internally to predict the next token. Its standard
+    # loss ignores -100, so prompt and padding tokens contribute nothing.
+    labels = tensors.input_ids.masked_fill(~tensors.loss_mask, -100)
+    full_loss = tiny(
+        input_ids=tensors.input_ids,
+        attention_mask=tensors.attention_mask,
+        labels=labels,
+        use_cache=False,
+    ).loss
+    full_loss.backward()
+    expected = {name: param.grad for name, param in tiny.named_parameters()}
+
+    # Clear the model's references to the first gradients before the second
+    # pass. Otherwise PyTorch would add the two sets of gradients together.
+    tiny.zero_grad(set_to_none=True)
+    logits, targets = answer_logits(tiny, tensors)
+    loss = cross_entropy(logits, targets)
+    torch.testing.assert_close(loss, full_loss)
+    loss.backward()
+    for name, param in tiny.named_parameters():
+        assert param.grad is not None, name
+        torch.testing.assert_close(
+            param.grad, expected[name], msg=lambda message, name=name: f"{name}: {message}"
+        )
