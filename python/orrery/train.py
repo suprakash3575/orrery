@@ -42,13 +42,13 @@ from .config import RunConfig, SeedRange, load_run_config
 from .env_client import OBSERVATION_DIMENSIONS, EnvClient, Episode
 from .evaluation_context import configure_cuda_workspace
 from .evaluator import (
+    EvaluationRequirements,
     EvaluationResult,
     EvaluationRunner,
     MatchRequest,
     ValidationProgress,
     interval_evidence,
     pipeline_gate,
-    release_readiness_gate,
     run_checked_matches,
     run_rotated_matches,
     timings_evidence,
@@ -504,13 +504,7 @@ def _validation_record(
 
     if phase.gate_name != RELEASE_READINESS_GATE:
         raise ValueError(f"unknown validation gate {phase.gate_name!r}")
-    gate = release_readiness_gate(
-        result,
-        expected_games=phase.game_count,
-        required_wins=config.release_required_wins,
-        minimum_lower_bound=config.release_minimum_lower_bound,
-        confidence_level=config.release_confidence_level,
-    )
+    gate = EvaluationRequirements.release(config).assess_readiness(result)
     # The checked Go metadata already contains the authoritative seed interval.
     # Reusing it here avoids deriving a third copy that could drift from the
     # runner request and the metadata embedded below.
@@ -521,15 +515,7 @@ def _validation_record(
         # against, which is the fixed release opponent, not the training one.
         opponent=config.release_opponent,
         seed_range=list(seed_range),
-        requirements={
-            "validation_seeds": config.release_validation_seeds,
-            "expected_games": phase.game_count,
-            "required_wins": config.release_required_wins,
-            "confidence_level": config.release_confidence_level,
-            "minimum_lower_bound": config.release_minimum_lower_bound,
-            "required_rejected_actions": 0,
-            "required_results_per_seed_and_seat": 1,
-        },
+        requirements=gate.requirements.release_evidence(),
         wins=gate.wins,
         losses=gate.losses,
         draws=gate.draws,

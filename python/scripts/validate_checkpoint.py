@@ -21,10 +21,10 @@ from orrery.env_client import END_LEARNER_ELIMINATED
 from orrery.evaluate import DEFAULT_ENV_COMMAND
 from orrery.evaluation_context import configure_cuda_workspace, resolve_evaluation_device
 from orrery.evaluator import (
+    EvaluationRequirements,
     EvaluationRunner,
     MatchRequest,
     interval_evidence,
-    release_readiness_gate,
     run_checked_matches,
     run_rotated_matches,
     timings_evidence,
@@ -158,13 +158,7 @@ def validate_checkpoint(
     )
     result = run_checked_matches(policy, request, command=command, runner=runner)
     evaluation = result.metadata["evaluation"]
-    decision = release_readiness_gate(
-        result,
-        expected_games=config.release_games,
-        required_wins=config.release_required_wins,
-        minimum_lower_bound=config.release_minimum_lower_bound,
-        confidence_level=config.release_confidence_level,
-    )
+    decision = EvaluationRequirements.release(config).assess_readiness(result)
     # "eliminated" is a subset of "losses": games where the learner was wiped
     # out before the game itself ended, as opposed to losing on ships.
     by_seat = {

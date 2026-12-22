@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -194,9 +195,15 @@ def test_runner_observes_spent_manifest_before_returning_games(
     assert evidence["checkpoint"]["archive_identifier"] == "release-example"
     assert evidence["checkpoint"]["checkpoint_format"] == config.checkpoint_format
     assert evidence["run_config"] == json.loads(json.dumps(config.to_dict()))
-    assert evidence["requirements"]["expected_games"] == games
-    assert evidence["requirements"]["required_wins"] == required_wins
-    assert evidence["requirements"]["seats_per_seed"] == players
+    assert evidence["requirements"] == {
+        "expected_games": games,
+        "required_wins": required_wins,
+        "confidence_level": 0.95,
+        "minimum_lower_bound": 0.85,
+        "seats_per_seed": players,
+        "required_rejected_actions": 0,
+        "required_results_per_seed_and_seat": 1,
+    }
     assert evidence["contract"] == {
         "rl": config.contract,
         "checkpoint": config.checkpoint_format,
@@ -465,6 +472,29 @@ def test_invalid_batch_size_is_rejected_before_pool_claim(
             candidate_loader=lambda _path, **_kwargs: candidate,
         )
 
+    assert not manifest_path.exists()
+
+
+def test_fractional_win_target_is_rejected_before_pool_claim(
+    tmp_path: Path, config: RunConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Five wins in six games would require 1,666⅔ wins in 2,000 held-out games."""
+
+    custom = replace(config, release_validation_seeds=3, release_required_wins=5)
+    candidate = _synthetic_candidate(tmp_path, custom)
+    manifest_path = tmp_path / "evaluation-pools.json"
+
+    def unexpected_claim(*args: object, **kwargs: object) -> None:
+        pytest.fail("tried to spend a pool before validating the win target")
+
+    monkeypatch.setattr(evaluate_module, "run_with_claimed_evaluation_pool", unexpected_claim)
+    with pytest.raises(ValueError, match="whole held-out win count"):
+        run_held_out_evaluation(
+            candidate.directory,
+            spend_eval="eval-1",
+            manifest_path=manifest_path,
+            candidate_loader=lambda _path, **_kwargs: candidate,
+        )
     assert not manifest_path.exists()
 
 

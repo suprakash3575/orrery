@@ -14,8 +14,8 @@ The module has five separate responsibilities:
    without changing how the games are played.
 3. ``run_checked_matches`` runs each caller's chosen games and checks the results.
 4. ``pipeline_gate`` applies the small early-learning pass/fail check.
-5. ``release_readiness_gate`` applies the stronger statistical check used
-   before a checkpoint can become a final-evaluation candidate.
+5. ``EvaluationRequirements.assess_readiness`` applies the statistical checks for
+   release readiness and final evaluation.
 
 None of these functions trains the model. They read fixed weights, play games,
 and summarize evidence about those weights.
@@ -28,8 +28,8 @@ import math
 import statistics
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
-from typing import Protocol
+from dataclasses import asdict, dataclass, field
+from typing import Protocol, Self
 
 import numpy as np
 import torch
@@ -70,7 +70,7 @@ EVALUATION_POLICY_V2 = "eval-policy-v2"
 # Release readiness uses 500 validation boards, and the rotate schedule plays
 # every board from each seat. On a two-player map that produces 500 * 2 =
 # 1,000 games. These two counts are release_readiness_gate's two-player
-# defaults; every caller passes its own config's values instead.
+# defaults. Configured runs use EvaluationRequirements.release or .held_out.
 RELEASE_READINESS_GAMES = 1_000
 # Draws and losses are non-wins, so 900 means a measured win rate of at least 90%.
 RELEASE_READINESS_WINS = 900
@@ -349,7 +349,7 @@ def validation_summary(outcomes: Sequence[EvaluationOutcome], players: int) -> d
     return {
         "games": len(outcomes),
         # A positive reward is a win, a negative one a loss, and exactly zero
-        # a draw (a tie for first), as in release_readiness_gate.
+        # a draw (a tie for first), as in EvaluationRequirements.assess_readiness.
         "results": {
             "wins": wins,
             "losses": sum(outcome.reward < 0 for outcome in outcomes),
@@ -485,7 +485,9 @@ class ReleaseReadinessResult:
     can still explain what actually happened.
     """
 
-    # True only when every release-readiness requirement below succeeds.
+    # Keep the exact rules used for this decision so reports cannot drift from the score.
+    requirements: EvaluationRequirements
+    # True only when every release-readiness requirement succeeds.
     passed: bool
     # Number of terminal outcomes actually supplied to the decision.
     games: int
@@ -594,7 +596,7 @@ def decode_evaluation_targets(
     # Replaces the physical body ID of every non-candidate target (~candidates) with largest.
     # Calls .argmin(dim=-1) along the target dimension (0..43), picking the
     # slot index ([games, 44]) whose candidate has the lowest physical body_id.
-    # This id done because .argmin() simply looks for the smallest number in a row,
+    # This is done because .argmin() simply looks for the smallest number in a row,
     # replacing all invalid targets with the largest possible
     # integer (9,223,372,036,854,775,807) guarantees they will lose against any
     # real candidate's body_id
@@ -1318,6 +1320,15 @@ def pipeline_gate(
     return PipelineGateResult(not failed, result.wins, len(result.outcomes), tuple(failed))
 
 
+def _validate_confidence_level(confidence_level: float) -> None:
+    if (
+        isinstance(confidence_level, bool)
+        or not isinstance(confidence_level, (int, float))
+        or not 0.0 < confidence_level < 1.0
+    ):
+        raise ValueError("confidence_level must be finite and in (0, 1)")
+
+
 def clopper_pearson_interval(
     wins: int,
     games: int,
@@ -1354,13 +1365,7 @@ def clopper_pearson_interval(
         raise ValueError("games must be a positive integer")
     if not 0 <= wins <= games:
         raise ValueError("wins must be between zero and games")
-    if (
-        isinstance(confidence_level, bool)
-        or not isinstance(confidence_level, (int, float))
-        or not math.isfinite(confidence_level)
-        or not 0.0 < confidence_level < 1.0
-    ):
-        raise ValueError("confidence_level must be finite and in (0, 1)")
+    _validate_confidence_level(confidence_level)
 
     # A 95% two-sided interval leaves 5% outside the interval. Dividing that
     # equally gives the 2.5% lower-tail and 2.5% upper-tail probabilities used
@@ -1395,6 +1400,151 @@ def clopper_pearson_interval(
     return BinomialInterval(float(confidence_level), lower, upper)
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EvaluationRequirements:
+    """Rules for judging a release or held-out sample, fixed before scoring."""
+
+    # Games across all seats, including draws and losses.
+    expected_games: int
+    required_wins: int
+    # The interval's confidence and the smallest acceptable lower end, as fractions.
+    confidence_level: float
+    minimum_lower_bound: float
+    seats_per_seed: int
+    # Both phases share these rules. The checked runner verifies each seed/seat
+    # pair before scoring, even when a checkpoint report uses a shorter sample.
+    required_rejected_actions: int = field(default=0, init=False)
+    required_results_per_seed_and_seat: int = field(default=1, init=False)
+
+    def __post_init__(self) -> None:
+        self._validate_game_counts()
+        self._validate_probabilities()
+
+    def _validate_game_counts(self) -> None:
+        # Python treats True as 1. Reject it before comparing counts.
+        games = self.expected_games
+        wins = self.required_wins
+        seats = self.seats_per_seed
+        if isinstance(games, bool) or not isinstance(games, int) or games < 1:
+            raise ValueError("expected_games must be a positive integer")
+        if isinstance(wins, bool) or not isinstance(wins, int) or not 0 <= wins <= games:
+            raise ValueError("required_wins must be between zero and expected_games")
+        if not isinstance(seats, int) or seats not in (2, 4):
+            raise ValueError("seats_per_seed must be 2 or 4")
+        if games % seats:
+            raise ValueError("expected_games must include every seat on each board")
+
+    def _validate_probabilities(self) -> None:
+        _validate_confidence_level(self.confidence_level)
+        bound = self.minimum_lower_bound
+        if isinstance(bound, bool) or not isinstance(bound, (int, float)) or not 0.0 <= bound <= 1.0:
+            raise ValueError("minimum_lower_bound must be finite and in [0, 1]")
+
+    @classmethod
+    def release(cls, config: RunConfig) -> Self:
+        """Use the full release target even when a report plays fewer boards."""
+
+        return cls(
+            expected_games=config.release_games,
+            required_wins=config.release_required_wins,
+            confidence_level=config.release_confidence_level,
+            minimum_lower_bound=config.release_minimum_lower_bound,
+            seats_per_seed=config.players,
+        )
+
+    @classmethod
+    def held_out(cls, config: RunConfig) -> Self:
+        """Scale the win target to one protected pool before claiming it."""
+
+        return cls(
+            expected_games=config.held_out_games,
+            required_wins=config.held_out_required_wins,
+            confidence_level=config.release_confidence_level,
+            minimum_lower_bound=config.release_minimum_lower_bound,
+            seats_per_seed=config.players,
+        )
+
+    def release_evidence(self) -> dict[str, int | float]:
+        """Training records the board count where held-out reports record seats."""
+
+        evidence = asdict(self)
+        del evidence["seats_per_seed"]
+        evidence["validation_seeds"] = self.expected_games // self.seats_per_seed
+        return evidence
+
+    def assess_readiness(self, result: EvaluationResult) -> ReleaseReadinessResult:
+        """Return the pass/fail decision, game statistics and every failed check."""
+
+        # Convert the individual game records into the summary a person will see in
+        # evaluation evidence. A positive reward is a win, a negative reward is a
+        # loss, and exactly zero is a draw.
+        games = len(result.outcomes)
+        wins = result.wins
+        losses = sum(outcome.reward < 0.0 for outcome in result.outcomes)
+        draws = sum(outcome.reward == 0.0 for outcome in result.outcomes)
+        # A missing sample is a failed gate, but its partial score is still useful
+        # diagnostic evidence. The vacuous [0, 1] interval handles an empty result
+        # without pretending it measured the model's win probability.
+        interval = (
+            clopper_pearson_interval(
+                wins,
+                games,
+                confidence_level=self.confidence_level,
+            )
+            if games
+            else BinomialInterval(float(self.confidence_level), 0.0, 1.0)
+        )
+
+        # Evaluate every requirement instead of returning after the first failure.
+        # A single validation run can therefore reveal an incomplete sample, an
+        # action-protocol problem, and a weak score together.
+        failed_checks: list[str] = []
+
+        # A smaller sample must not quietly lower the denominator. A larger sample
+        # is also rejected because it would no longer be the versioned fixed test.
+        if games != self.expected_games:
+            failed_checks.append(f"exactly {self.expected_games} completed games")
+
+        # Any rejected action indicates that Python attempted something Go judged
+        # illegal. The model cannot qualify while that correctness problem exists,
+        # regardless of how many remaining games it won.
+        if result.rejected_actions != self.required_rejected_actions:
+            failed_checks.append("zero rejected actions")
+
+        # This is the direct sample-score requirement: 900/1,000 is at least 90%.
+        if wins < self.required_wins:
+            failed_checks.append(f"at least {self.required_wins} wins")
+
+        # The confidence check is deliberately more cautious than the observed
+        # win rate. It asks whether the lower plausible underlying rate reaches the
+        # contract floor, rather than judging only the point estimate above.
+        #
+        # At the configured release sizes this check does not bind after the win-count rule:
+        # 900/1,000 has a lower bound near 87.97%, and 1,800/2,000 has one near
+        # 88.60%, both already above 85%. Keeping the check explicit protects the
+        # statistical meaning of the contract if a later version changes the sample
+        # size while retaining the same observed-rate threshold. For example,
+        # 90/100 wins has a lower bound near 82.38% and would fail this requirement.
+        if interval.lower_bound < self.minimum_lower_bound:
+            failed_checks.append(
+                f"{self.confidence_level:.0%} confidence lower bound at least {self.minimum_lower_bound:.0%}"
+            )
+
+        # Return both the overall decision and the evidence used to make it. Later
+        # orchestration can serialize these fields without recalculating the gate.
+        return ReleaseReadinessResult(
+            requirements=self,
+            passed=not failed_checks,
+            games=games,
+            wins=wins,
+            losses=losses,
+            draws=draws,
+            win_rate=wins / games if games else 0.0,
+            interval=interval,
+            failed_checks=tuple(failed_checks),
+        )
+
+
 def release_readiness_gate(
     result: EvaluationResult,
     *,
@@ -1402,117 +1552,21 @@ def release_readiness_gate(
     required_wins: int = RELEASE_READINESS_WINS,
     minimum_lower_bound: float = RELEASE_READINESS_MINIMUM_LOWER_BOUND,
     confidence_level: float = RELEASE_READINESS_CONFIDENCE,
+    seats_per_seed: int = 2,
 ) -> ReleaseReadinessResult:
-    """Judge completed validation games against the fixed release thresholds.
+    """Judge a sample using the original two-player keyword defaults.
 
-    This function neither plays games nor changes model weights. Its input is
-    the result already returned by ``run_rotated_matches``. Passing requires
-    the complete expected sample, enough wins, a nominal confidence lower bound
-    at or above the configured floor, and zero rejected Go actions. Draws and
-    losses are both non-wins in the interval calculation. The bound is nominal
-    because games sharing a seed are not independent; see
-    ``clopper_pearson_interval``.
-
-    Training calls this method with its config's release-readiness values
-    (1,000 games on two-player maps, 2,000 on four-player ones). Final
-    evaluation calls the same method with the held-out counts. Sharing one
-    method keeps both phases on the same tested counting and confidence
-    calculation.
+    Configured runs build EvaluationRequirements directly so they can validate
+    the target before playing and preserve the actual number of seats.
     """
 
-    # These arguments are parameters because the later held-out evaluation uses
-    # the same calculation with 2,000 games. The defaults above are the fixed
-    # 1,000-game release-readiness contract.
-    if isinstance(expected_games, bool) or not isinstance(expected_games, int) or expected_games < 1:
-        raise ValueError("expected_games must be a positive integer")
-    if (
-        isinstance(required_wins, bool)
-        or not isinstance(required_wins, int)
-        or not 0 <= required_wins <= expected_games
-    ):
-        raise ValueError("required_wins must be between zero and expected_games")
-    if (
-        isinstance(minimum_lower_bound, bool)
-        or not isinstance(minimum_lower_bound, (int, float))
-        or not math.isfinite(minimum_lower_bound)
-        or not 0.0 <= minimum_lower_bound <= 1.0
-    ):
-        raise ValueError("minimum_lower_bound must be finite and in [0, 1]")
-    if (
-        isinstance(confidence_level, bool)
-        or not isinstance(confidence_level, (int, float))
-        or not math.isfinite(confidence_level)
-        or not 0.0 < confidence_level < 1.0
-    ):
-        raise ValueError("confidence_level must be finite and in (0, 1)")
-
-    # Convert the individual game records into the summary a person will see in
-    # evaluation evidence. A positive reward is a win, a negative reward is a
-    # loss, and exactly zero is a draw.
-    games = len(result.outcomes)
-    wins = result.wins
-    losses = sum(outcome.reward < 0.0 for outcome in result.outcomes)
-    draws = sum(outcome.reward == 0.0 for outcome in result.outcomes)
-    # A missing sample is a failed gate, but its partial score is still useful
-    # diagnostic evidence. The vacuous [0, 1] interval handles an empty result
-    # without pretending it measured the model's win probability.
-    interval = (
-        clopper_pearson_interval(
-            wins,
-            games,
-            confidence_level=confidence_level,
-        )
-        if games
-        else BinomialInterval(float(confidence_level), 0.0, 1.0)
-    )
-
-    # Evaluate every requirement instead of returning after the first failure.
-    # A single validation run can therefore reveal an incomplete sample, an
-    # action-protocol problem, and a weak score together.
-    failed_checks: list[str] = []
-
-    # A smaller sample must not quietly lower the denominator. A larger sample
-    # is also rejected because it would no longer be the versioned fixed test.
-    if games != expected_games:
-        failed_checks.append(f"exactly {expected_games} completed games")
-
-    # Any rejected action indicates that Python attempted something Go judged
-    # illegal. The model cannot qualify while that correctness problem exists,
-    # regardless of how many remaining games it won.
-    if result.rejected_actions != 0:
-        failed_checks.append("zero rejected actions")
-
-    # This is the direct sample-score requirement: 900/1,000 is at least 90%.
-    if wins < required_wins:
-        failed_checks.append(f"at least {required_wins} wins")
-
-    # The confidence check is deliberately more cautious than the observed
-    # win rate. It asks whether the lower plausible underlying rate reaches the
-    # contract floor, rather than judging only the point estimate above.
-    #
-    # At the configured release sizes this check does not bind after the win-count rule:
-    # 900/1,000 has a lower bound near 87.97%, and 1,800/2,000 has one near
-    # 88.60%, both already above 85%. Keeping the check explicit protects the
-    # statistical meaning of the contract if a later version changes the sample
-    # size while retaining the same observed-rate threshold. For example,
-    # 90/100 wins has a lower bound near 82.38% and would fail this requirement.
-    if interval.lower_bound < minimum_lower_bound:
-        failed_checks.append(
-            f"{confidence_level:.0%} confidence lower bound at least {minimum_lower_bound:.0%}"
-        )
-
-    # Return both the overall decision and the evidence used to make it. Later
-    # orchestration can serialize these fields without recalculating the gate.
-    return ReleaseReadinessResult(
-        passed=not failed_checks,
-        games=games,
-        wins=wins,
-        losses=losses,
-        draws=draws,
-        win_rate=wins / games if games else 0.0,
-        interval=interval,
-        failed_checks=tuple(failed_checks),
-    )
+    return EvaluationRequirements(
+        expected_games=expected_games,
+        required_wins=required_wins,
+        minimum_lower_bound=minimum_lower_bound,
+        confidence_level=confidence_level,
+        seats_per_seed=seats_per_seed,
+    ).assess_readiness(result)
 
 
 def _inverse_regularized_beta(probability: float, alpha: float, beta: float) -> float:

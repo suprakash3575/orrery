@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import FrozenInstanceError, replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -33,6 +34,7 @@ from orrery.evaluator import (
     EVALUATION_POLICY_V2,
     PROGRESS_INTERVAL_SECONDS,
     EvaluationOutcome,
+    EvaluationRequirements,
     EvaluationResult,
     GameEndRecord,
     MatchRequest,
@@ -437,6 +439,73 @@ def test_clopper_pearson_resolves_the_85_percent_boundary_with_binomial_oracle(
     assert above.lower_bound == pytest.approx(passing_lower, abs=1e-12)
     assert above.lower_bound >= 0.85
     assert passing_tail <= 0.025
+
+
+@pytest.mark.parametrize("players", [2, 4])
+def test_evaluation_requirements_use_the_full_configured_sample(players: int) -> None:
+    config = load_run_config(REPOSITORY_ROOT / "configs" / f"rl-v2-{players}p.toml")
+    release = EvaluationRequirements.release(config)
+    held_out = EvaluationRequirements.held_out(config)
+
+    assert (release.expected_games, release.required_wins) == (500 * players, 450 * players)
+    assert (held_out.expected_games, held_out.required_wins) == (1_000 * players, 900 * players)
+    assert release.seats_per_seed == held_out.seats_per_seed == players
+    assert release.release_evidence()["validation_seeds"] == 500
+    assert "seats_per_seed" not in release.release_evidence()
+
+
+@pytest.mark.parametrize(
+    ("field_name", "invalid_value"),
+    [
+        ("expected_games", True),
+        ("expected_games", 0),
+        ("expected_games", 1_001),
+        ("required_wins", 1.5),
+        ("required_wins", -1),
+        ("required_wins", 1_001),
+        ("seats_per_seed", 2.0),
+        ("seats_per_seed", 3),
+        ("confidence_level", False),
+        ("confidence_level", 0.0),
+        ("confidence_level", 1.0),
+        ("confidence_level", math.nan),
+        ("minimum_lower_bound", True),
+        ("minimum_lower_bound", -0.01),
+        ("minimum_lower_bound", math.inf),
+    ],
+)
+def test_invalid_requirements_fail_at_construction(field_name: str, invalid_value: object) -> None:
+    config = load_run_config(REPOSITORY_ROOT / "configs" / "rl-v2-2p.toml")
+    rules = EvaluationRequirements.release(config)
+    with pytest.raises(ValueError, match=field_name):
+        replace(rules, **{field_name: invalid_value})
+
+
+def test_decision_preserves_the_exact_requirements_used_for_scoring() -> None:
+    # A custom 75% target with a zero lower bound accepts three of four wins.
+    config = load_run_config(REPOSITORY_ROOT / "configs" / "rl-v2-2p.toml")
+    rules = EvaluationRequirements.release(
+        replace(
+            config,
+            release_validation_seeds=2,
+            release_required_wins=3,
+            release_confidence_level=0.9,
+            release_minimum_lower_bound=0.0,
+        )
+    )
+    result = _evaluation_result(wins=3, losses=1, draws=0)
+    decision = rules.assess_readiness(result)
+
+    assert decision.passed
+    assert decision.requirements is rules
+    assert decision.interval.confidence_level == 0.9
+    assert not replace(rules, minimum_lower_bound=1.0).assess_readiness(result).passed
+    with pytest.raises(FrozenInstanceError):
+        rules.required_wins = 4
+    with pytest.raises(ValueError, match="init=False"):
+        replace(rules, required_rejected_actions=1)
+    with pytest.raises(ValueError, match="init=False"):
+        replace(rules, required_results_per_seed_and_seat=2)
 
 
 def test_release_readiness_gate_accepts_the_complete_required_result() -> None:

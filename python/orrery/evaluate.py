@@ -30,13 +30,13 @@ from .evaluation_pool import (
 )
 from .evaluator import (
     EvaluationModel,
+    EvaluationRequirements,
     EvaluationResult,
     EvaluationRunner,
     MatchRequest,
     ReleaseReadinessResult,
     interval_evidence,
     prepare_evaluation_model,
-    release_readiness_gate,
     run_checked_matches,
     run_rotated_matches,
     timings_evidence,
@@ -139,6 +139,10 @@ def run_held_out_evaluation(
         batch_size = candidate.config.environment_count
     validate_evaluation_batch_size(batch_size)
 
+    # We can use each pool only once. Before claiming it, check that the
+    # required win rate works out to a whole number of wins for these games.
+    requirements = EvaluationRequirements.held_out(candidate.config)
+
     # Make the evaluator's private copy of the model now, on its device. The
     # copy is a fresh allocation, so an out-of-memory error or a mismatched
     # evaluator surfaces here, while the pool is still unspent.
@@ -171,13 +175,7 @@ def run_held_out_evaluation(
     # Stage 3: reduce the complete game list to wins, losses, draws, confidence
     # bounds, and the final pass/fail decision. This changes no model weights.
     result = matches.result
-    decision = release_readiness_gate(
-        result,
-        expected_games=candidate.config.held_out_games,
-        required_wins=candidate.config.held_out_required_wins,
-        minimum_lower_bound=candidate.config.release_minimum_lower_bound,
-        confidence_level=candidate.config.release_confidence_level,
-    )
+    decision = requirements.assess_readiness(result)
 
     # Stage 4: publish the detailed evidence before declaring the manifest
     # entry complete. If publication fails, the pool correctly remains
@@ -422,16 +420,7 @@ def _evaluation_evidence(
         # this complete record retains every training, seed, threshold, and
         # source-revision value needed to interpret the checkpoint later.
         "run_config": json_value(candidate.config.to_dict()),
-        "requirements": {
-            "expected_games": candidate.config.held_out_games,
-            "required_wins": candidate.config.held_out_required_wins,
-            "confidence_level": candidate.config.release_confidence_level,
-            "minimum_lower_bound": candidate.config.release_minimum_lower_bound,
-            "required_rejected_actions": 0,
-            "required_results_per_seed_and_seat": 1,
-            # Every seed is played once from each seat on the map.
-            "seats_per_seed": candidate.config.players,
-        },
+        "requirements": asdict(decision.requirements),
         "aggregate": {
             "games": decision.games,
             "wins": decision.wins,
