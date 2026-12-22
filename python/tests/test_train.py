@@ -1521,6 +1521,7 @@ def test_pipeline_validation_checks_the_full_go_metadata_contract() -> None:
 
     expected_metadata = captured["expected_metadata"]
     assert captured["players"] == 2
+    assert captured["batch_size"] == config.environment_count
     assert expected_metadata["v"] == "env-v3"
     assert expected_metadata["schedule"] == "rotate"
     assert expected_metadata["seed_range"] == [1_000_000, 1_000_001]
@@ -1569,6 +1570,7 @@ def test_release_validation_uses_the_training_player_count() -> None:
     # Training's progress printer reaches the runner, and the timings survive
     # the completeness check that rebuilds the result.
     assert captured["on_progress"] is on_progress
+    assert captured["batch_size"] == config.environment_count
     assert result.timings is timings
     # Validation runs the configured evaluator on the policy's own device.
     assert captured["evaluation_policy"] == "eval-policy-v2"

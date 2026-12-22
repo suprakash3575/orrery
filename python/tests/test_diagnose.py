@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import torch
 
 from orrery.checkpoint import state_dict_sha256
 from orrery.config import load_run_config
@@ -118,17 +119,8 @@ def _fake_runner(calls: list, *, start_planets: int, final_planets: int, turns: 
     return runner
 
 
-class _Policy:
-    """Stands in for OrbitPolicy: the fake runner never calls the model."""
-
-    def to(self, **_kwargs):
-        return self
-
-    def eval(self):
-        return self
-
-    def state_dict(self):
-        return {}
+class _Policy(torch.nn.Module):
+    """An empty CPU model lets the shared runner inspect the real device."""
 
     def load_state_dict(self, _state, *, strict):
         assert strict
@@ -189,6 +181,9 @@ def test_explicit_opponent_reaches_the_runner_and_the_report(tmp_path: Path) -> 
     )
 
     assert state.config.training_opponent != RANDOM_OPPONENT
+    assert calls[0]["players"] == 4
+    assert calls[0]["batch_size"] == 4
+    assert calls[0]["on_game_end"].__self__ is calls[0]["on_turn"]
     assert calls[0]["opponent"] == RANDOM_OPPONENT
     assert calls[0]["expected_metadata"]["opponent"] == RANDOM_OPPONENT
     assert report["opponent"] == RANDOM_OPPONENT

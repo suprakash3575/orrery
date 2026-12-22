@@ -11,7 +11,7 @@ import torch
 from torch import nn
 
 import orrery.evaluator as evaluator_module
-from orrery.config import SeedRange
+from orrery.config import SeedRange, load_run_config
 from orrery.env_client import (
     BODY_FEATURES,
     BODY_SLOTS,
@@ -20,6 +20,7 @@ from orrery.env_client import (
     END_ONGOING,
     PLAYER_FEATURES,
     PLAYER_SLOTS,
+    REPOSITORY_ROOT,
     SCHEDULE_ROTATE,
     EnvClient,
     Episode,
@@ -34,6 +35,7 @@ from orrery.evaluator import (
     EvaluationOutcome,
     EvaluationResult,
     GameEndRecord,
+    MatchRequest,
     RunnerTimings,
     TurnRecord,
     ValidationProgress,
@@ -44,6 +46,7 @@ from orrery.evaluator import (
     release_readiness_gate,
     require_complete_results,
     require_finite_scores,
+    run_checked_matches,
     run_rotated_matches,
     timings_evidence,
     validation_summary,
@@ -481,6 +484,22 @@ def test_release_readiness_gate_reports_every_failed_requirement() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("batch_size", "opponent", "message"),
+    [(True, "idle-v1", "batch_size"), (0, "idle-v1", "batch_size"), (1, "  ", "opponent")],
+)
+def test_match_request_rejects_invalid_inputs(batch_size: int, opponent: str, message: str) -> None:
+    config = load_run_config(REPOSITORY_ROOT / "configs" / "rl-v2-2p.toml")
+    with pytest.raises(ValueError, match=message):
+        MatchRequest(
+            config=config,
+            seeds=SeedRange(1_000_000, 1_000_001),
+            opponent=opponent,
+            batch_size=batch_size,
+            context="request test",
+        )
+
+
 @pytest.mark.parametrize("players", [2, 4])
 def test_rotated_runner_returns_each_seed_and_seat_once(env_command: tuple[str, ...], players: int) -> None:
     """Run complete rotated games through the real Go environment process.
@@ -492,15 +511,16 @@ def test_rotated_runner_returns_each_seed_and_seat_once(env_command: tuple[str, 
     terminal collection, deterministic result ordering, and zero rejections.
     """
 
-    result = run_rotated_matches(
-        _IdlePolicy().eval(),
-        command=env_command,
+    config = load_run_config(REPOSITORY_ROOT / "configs" / f"rl-v2-{players}p.toml")
+    request = MatchRequest(
+        config=config,
         seeds=SeedRange(1_000_000, 1_000_002),
         opponent="idle-v1",
         batch_size=3,
-        players=players,
-        **_V2,
-        expected_metadata={"schedule": "rotate", "opponent": "idle-v1"},
+        context="rotated runner test",
+    )
+    result = run_checked_matches(
+        _IdlePolicy().eval(), request, command=env_command, runner=run_rotated_matches
     )
 
     assert [(item.seed, item.seat) for item in result.outcomes] == [
@@ -738,6 +758,38 @@ def test_runner_counts_each_games_launches_and_resets_on_refill(
     assert result.timings is not None
     assert result.timings.peak_allocated_bytes is None
     assert result.timings.peak_reserved_bytes is None
+
+
+def test_turn_records_restart_only_for_the_refilled_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two slots finish together. Only slot 0 gets the last unstarted game."""
+
+    client = _scheduled_client(_observation(), [1, 1, 2, 1], players=2)
+    monkeypatch.setattr(evaluator_module, "EnvClient", client)
+    events: list[tuple[str, int, int]] = []
+    run_rotated_matches(
+        _IdlePolicy().eval(),
+        command=("unused",),
+        seeds=SeedRange(1_000_000, 1_000_002),
+        opponent="idle-v1",
+        batch_size=3,
+        players=2,
+        on_turn=lambda record: events.append(("turn", record.env_id, record.turn)),
+        on_game_end=lambda record: events.append(("end", record.env_id, record.turn)),
+        **_V2,
+    )
+
+    # The old games end before slot 0 restarts. Slot 2 keeps its completed turn.
+    assert events == [
+        ("turn", 0, 0),
+        ("turn", 1, 0),
+        ("turn", 2, 0),
+        ("end", 0, 1),
+        ("end", 1, 1),
+        ("turn", 0, 0),
+        ("turn", 2, 1),
+        ("end", 0, 1),
+        ("end", 2, 2),
+    ]
 
 
 def test_progress_reports_are_spaced_and_end_with_final_totals(

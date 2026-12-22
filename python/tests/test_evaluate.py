@@ -96,8 +96,12 @@ def test_main_returns_a_status_matching_the_completed_result(
 
 @pytest.mark.parametrize(
     ("config_path", "players", "games", "required_wins"),
-    [(CONFIG, 2, 2_000, 1_800), (FOUR_PLAYER_CONFIG, 4, 4_000, 3_600)],
-    ids=["2p", "4p"],
+    [
+        (CONFIG, 2, 2_000, 1_800),
+        (FOUR_PLAYER_CONFIG, 4, 4_000, 3_600),
+        (REPOSITORY_ROOT / "configs" / "exp-b-4p-s1501.toml", 4, 4_000, 3_600),
+    ],
+    ids=["2p", "4p", "4p-trained-against-random"],
 )
 def test_runner_observes_spent_manifest_before_returning_games(
     tmp_path: Path,
@@ -142,7 +146,12 @@ def test_runner_observes_spent_manifest_before_returning_games(
         assert saved["pools"][0]["status"] == POOL_SPENT_INCOMPLETE
         seeds = kwargs["seeds"]
         assert (seeds.start, seeds.end) == (1_010_000, 1_011_000)
-        assert kwargs["opponent"] == config.training_opponent
+        assert isinstance(_policy, evaluator_module.EvaluationModel)
+        assert kwargs["device"] == _policy.device
+        assert kwargs["batch_size"] == 17
+        assert kwargs["opponent"] == config.release_opponent
+        assert isinstance(kwargs["expected_metadata"], dict)
+        assert kwargs["expected_metadata"]["opponent"] == config.release_opponent
         # The archived player count is forwarded, not the runner's default.
         assert kwargs["players"] == config.players
         rewards = (1.0,) * config.held_out_required_wins + (-1.0,) * (
@@ -167,6 +176,7 @@ def test_runner_observes_spent_manifest_before_returning_games(
         archive_directory,
         spend_eval="eval-1",
         manifest_path=manifest_path,
+        batch_size=17,
         evaluation_runner=passing_runner,
         candidate_loader=lambda _path, **_kwargs: candidate,
         attempt_id="attempt-one",
@@ -191,7 +201,7 @@ def test_runner_observes_spent_manifest_before_returning_games(
         "rl": config.contract,
         "checkpoint": config.checkpoint_format,
         "policy": config.evaluation_policy,
-        "opponent": config.training_opponent,
+        "opponent": config.release_opponent,
         "schedule": "rotate",
         "protocol": config.protocol_version,
         "observation": config.observation_schema,
@@ -362,6 +372,8 @@ def test_duplicate_seed_and_seat_spends_pool_without_writing_a_result(
     (
         ("result-type", "invalid result type"),
         ("opponent", "metadata 'opponent'"),
+        ("mutated-opponent", "metadata 'opponent'"),
+        ("mutated-seeds", "metadata 'seed_range'"),
         ("engine-missing", "missing the engine version"),
         ("engine-type", "missing the engine version"),
         ("dimensions-missing", "metadata dimensions are None"),
@@ -385,6 +397,14 @@ def test_invalid_runner_contract_spends_pool_without_official_evidence(
     def invalid_runner(_policy: object, **kwargs: object) -> object:
         if problem == "result-type":
             return object()
+        # Even an in-place change to the runner's input must not change the
+        # independent settings used to check the returned games.
+        expected = kwargs["expected_metadata"]
+        assert isinstance(expected, dict)
+        if problem == "mutated-opponent":
+            expected["opponent"] = "idle-v1"
+        elif problem == "mutated-seeds":
+            expected["seed_range"][0] += 1
         result = _complete_result(
             kwargs,
             wins=config.held_out_required_wins,
@@ -401,7 +421,7 @@ def test_invalid_runner_contract_spends_pool_without_official_evidence(
             metadata.pop("dimensions")
         elif problem == "evaluator-v1":
             metadata["evaluation"] = {**metadata["evaluation"], "policy": "eval-policy-v1"}
-        else:
+        elif problem == "dimensions-obs-v1":
             # obs-v1's sizes: results from a server built for the old layout.
             metadata["dimensions"] = {
                 **OBSERVATION_DIMENSIONS,

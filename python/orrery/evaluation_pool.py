@@ -108,10 +108,12 @@ def claim_evaluation_pool(
         raise ValueError(f"unknown evaluation pool {selection!r}")
     if not archive_identifier or not archive_identifier.strip():
         raise ValueError("archive_identifier must not be empty")
+    
     _validate_sha256(checkpoint_sha256)
     claim_id = attempt_id if attempt_id is not None else uuid4().hex
     if not isinstance(claim_id, str) or not claim_id.strip():
         raise ValueError("attempt_id must not be empty")
+    
     start_time = started_at if started_at is not None else _utc_now()
     if not isinstance(start_time, str) or not start_time.strip():
         raise ValueError("started_at must not be empty")
@@ -256,6 +258,7 @@ def complete_evaluation_pool(
         raise ValueError("passed must be a boolean")
     if not isinstance(result_file, str) or not result_file.strip():
         raise ValueError("result_file must not be empty")
+    
     _validate_sha256(result_sha256)
     result_path = Path(result_file)
     result_value = read_json_object(result_path, "evaluation result file")
@@ -264,6 +267,7 @@ def complete_evaluation_pool(
         raise ValueError(
             f"evaluation result SHA-256 mismatch: recorded {result_sha256}, actual {actual_result_sha256}"
         )
+    
     finish_time = completed_at if completed_at is not None else _utc_now()
     if not isinstance(finish_time, str) or not finish_time.strip():
         raise ValueError("completed_at must not be empty")
@@ -280,9 +284,11 @@ def complete_evaluation_pool(
         )
         if pool is None:
             raise ValueError(f"manifest does not contain pool {claim.pool_name!r}")
+        
         attempt = pool["attempt"]
         if pool["status"] != POOL_SPENT_INCOMPLETE or not isinstance(attempt, dict):
             raise ValueError(f"evaluation pool {claim.pool_name!r} is not incomplete")
+        
         if (
             attempt.get("id") != claim.attempt_id
             or attempt.get("archive_identifier") != claim.archive_identifier
@@ -365,6 +371,7 @@ def _validate_manifest(manifest: Mapping[str, Any], config: RunConfig) -> None:
         raise ValueError(f"unsupported evaluation pool manifest format {manifest['format']!r}")
     if manifest["contract"] != config.contract:
         raise ValueError("evaluation pool manifest has a different RL contract")
+    
     pools = manifest["pools"]
     if not isinstance(pools, list) or len(pools) != len(config.evaluation_pool_names):
         raise ValueError("evaluation pool manifest has the wrong pool count")
@@ -386,12 +393,15 @@ def _validate_manifest(manifest: Mapping[str, Any], config: RunConfig) -> None:
             "attempt",
         }:
             raise ValueError(f"evaluation pool entry {index} has an invalid structure")
+        
         expected_range = {"start": expected_seeds.start, "end": expected_seeds.end}
         if pool["name"] != expected_name or pool["seed_range"] != expected_range:
             raise ValueError("evaluation pool manifest names or ranges were changed")
+        
         status = pool["status"]
         if status not in _POOL_STATUSES:
             raise ValueError(f"evaluation pool {expected_name!r} has an invalid status")
+        
         if status == POOL_AVAILABLE:
             if pool["attempt"] is not None:
                 raise ValueError("an available evaluation pool cannot contain an attempt")
@@ -426,9 +436,11 @@ def _validate_attempt(attempt: object, status: str, pool_name: str) -> None:
         "result",
     }:
         raise ValueError(f"evaluation pool {pool_name!r} has an invalid attempt")
+    
     for field in ("id", "archive_identifier", "started_at"):
         if not isinstance(attempt[field], str) or not attempt[field].strip():
             raise ValueError(f"evaluation pool {pool_name!r} has an invalid {field}")
+        
     _validate_sha256(attempt["checkpoint_sha256"])
     if status == POOL_SPENT_INCOMPLETE:
         if attempt["completed_at"] is not None or attempt["result"] is not None:

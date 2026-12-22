@@ -21,10 +21,11 @@ from orrery.env_client import END_LEARNER_ELIMINATED
 from orrery.evaluate import DEFAULT_ENV_COMMAND
 from orrery.evaluation_context import configure_cuda_workspace, resolve_evaluation_device
 from orrery.evaluator import (
-    checked_evaluation_result,
-    evaluation_metadata,
+    EvaluationRunner,
+    MatchRequest,
     interval_evidence,
     release_readiness_gate,
+    run_checked_matches,
     run_rotated_matches,
     timings_evidence,
     validation_summary,
@@ -111,7 +112,7 @@ def validate_checkpoint(
     checkpoint: Path,
     output: Path,
     *,
-    runner: Callable = run_rotated_matches,
+    runner: EvaluationRunner = run_rotated_matches,
     loader: Callable = load_checkpoint,
     policy_factory: Callable = OrbitPolicy,
     command: Sequence[str] = DEFAULT_ENV_COMMAND,
@@ -148,26 +149,14 @@ def validate_checkpoint(
     # played against the fixed release opponent, never the training opponent:
     # a run that trained against random-v1 must not appear to meet release
     # thresholds by beating random-v1.
-    expected = evaluation_metadata(config, seed_range, config.release_opponent)
-    raw = runner(
-        policy,
-        command=command,
+    request = MatchRequest(
+        config=config,
         seeds=seed_range,
         opponent=config.release_opponent,
         batch_size=config.environment_count,
-        evaluation_policy=config.evaluation_policy,
-        device=target,
-        expected_metadata=expected,
-        players=config.players,
-    )
-    result = checked_evaluation_result(
-        raw,
-        seed_range,
-        expected,
-        players=config.players,
-        evaluation_policy=config.evaluation_policy,
         context="checkpoint validation report",
     )
+    result = run_checked_matches(policy, request, command=command, runner=runner)
     evaluation = result.metadata["evaluation"]
     decision = release_readiness_gate(
         result,
