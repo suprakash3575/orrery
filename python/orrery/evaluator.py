@@ -560,13 +560,13 @@ def decode_evaluation_targets(
     # Illegal targets become -inf so they can never be the maximum, however
     # high the model scored them.
 
-    # Takes output.target_logits ([games, 44, 44]) and overwrites every illegal 
+    # Takes output.target_logits ([games, 44, 44]) and overwrites every illegal
     # target (~target_mask) with -inf so an illegal move can never win.
     scores = output.target_logits.masked_fill(~target_mask, float("-inf"))
 
-    # Finds the highest target score along the target dimension (dim=-1) for 
+    # Finds the highest target score along the target dimension (dim=-1) for
     # every (game, source_slot) pair.
-    # keepdim=True keeps the shape [games, 44, 1] so it can cleanly broadcast 
+    # keepdim=True keeps the shape [games, 44, 1] so it can cleanly broadcast
     # against [games, 44, 44] in the next step.
     best = scores.amax(dim=-1, keepdim=True)
 
@@ -581,53 +581,53 @@ def decode_evaluation_targets(
     # here, but stage 3 discards it because such a source cannot launch.
 
     # Prepares the physical body IDs for tie-breaking:
-	    # Casts slot_body_id ([games, 44]) to 64-bit integers (torch.long).
-	    # .unsqueeze(1) inserts a source dimension to make it [games, 1, 44].
-	    # .expand_as(candidates) broadcasts it across all 44 source rows without 
-        # copying memory, yielding shape [games, 44, 44].
+    # Casts slot_body_id ([games, 44]) to 64-bit integers (torch.long).
+    # .unsqueeze(1) inserts a source dimension to make it [games, 1, 44].
+    # .expand_as(candidates) broadcasts it across all 44 source rows without
+    # copying memory, yielding shape [games, 44, 44].
     body_ids = slot_body_id.to(dtype=torch.long).unsqueeze(1).expand_as(candidates)
 
-    # Fetches the maximum possible 64-bit signed integer (9223372036854775807) 
+    # Fetches the maximum possible 64-bit signed integer (9223372036854775807)
     # to act as a sentinel value.
     largest = torch.iinfo(torch.long).max
 
     # Replaces the physical body ID of every non-candidate target (~candidates) with largest.
-    # Calls .argmin(dim=-1) along the target dimension (0..43), picking the 
+    # Calls .argmin(dim=-1) along the target dimension (0..43), picking the
     # slot index ([games, 44]) whose candidate has the lowest physical body_id.
-    # This id done because .argmin() simply looks for the smallest number in a row, 
-    # replacing all invalid targets with the largest possible 
-    # integer (9,223,372,036,854,775,807) guarantees they will lose against any 
+    # This id done because .argmin() simply looks for the smallest number in a row,
+    # replacing all invalid targets with the largest possible
+    # integer (9,223,372,036,854,775,807) guarantees they will lose against any
     # real candidate's body_id
     target = body_ids.masked_fill(~candidates, largest).argmin(dim=-1)
 
     # Stage 3: pack both decisions into the protocol's one-integer-per-slot
     # form: the target slot when launching, -1 otherwise.
     # Produces the final [games, 44] int64 action tensor:
-	    # Where launch is True, keeps the winning target slot index (0..43).
-	    # Where launch is False, fills in -1 ("do not launch").
+    # Where launch is True, keeps the winning target slot index (0..43).
+    # Where launch is False, fills in -1 ("do not launch").
     packed = torch.where(launch, target, torch.full_like(target, -1))
 
     # Stage 4: finiteness flags over the scores that matter on active rows.
     # A score that cannot affect a decision (padding row, non-launchable
     # source, illegal target) is not checked.
 
-    # checked_sources ([games, 44]): For each game (games), each of the 44 body 
-    # slots makes one binary choice: "Should I launch or not?" 
+    # checked_sources ([games, 44]): For each game (games), each of the 44 body
+    # slots makes one binary choice: "Should I launch or not?"
     # That requires 1 score (launch_logits) per source body, giving a 2D shape of [games, 44].
     checked_sources = launchable & active_rows.unsqueeze(1)
 
-    # checked_targets ([games, 44, 44]): If a source body does launch, 
-    # it has to choose which of the 44 body slots to send its units to. 
-    # Every one of the 44 source slots evaluates all 44 possible target slots (target_logits), 
+    # checked_targets ([games, 44, 44]): If a source body does launch,
+    # it has to choose which of the 44 body slots to send its units to.
+    # Every one of the 44 source slots evaluates all 44 possible target slots (target_logits),
     # giving a 3D pairwise grid of [games, source_slot, target_slot] = [games, 44, 44].
     checked_targets = target_mask & checked_sources.unsqueeze(2)
 
-    # 1. Launch logits check: True if every launch_logit is finite (not NaN/Inf) 
-        # OR the source wasn't checked (~checked_sources).
-    # 2. Target logits check: True if every target_logit is finite OR 
-        # the target wasn't checked (~checked_targets).
-    # 3. Value head check: True if every value estimate in output.values is finite OR 
-        # the row is a padding row (~active_rows).
+    # 1. Launch logits check: True if every launch_logit is finite (not NaN/Inf)
+    # OR the source wasn't checked (~checked_sources).
+    # 2. Target logits check: True if every target_logit is finite OR
+    # the target wasn't checked (~checked_targets).
+    # 3. Value head check: True if every value estimate in output.values is finite OR
+    # the row is a padding row (~active_rows).
     flags = torch.stack(
         (
             torch.isfinite(output.launch_logits).logical_or(~checked_sources).all(),
@@ -686,19 +686,19 @@ def _decide_packed(
     # output is ignored and its scores are never checked.
     filler = active[min(active)]
 
-    # Creates a list of length slot_count. If a slot is currently running, 
-    # it puts that slot's Episode at index slot; 
+    # Creates a list of length slot_count. If a slot is currently running,
+    # it puts that slot's Episode at index slot;
     # if the slot is empty, it inserts the filler episode so the tensor shapes and values remain valid.
     rows = [active.get(slot, filler) for slot in range(slot_count)]
     observations = [episode.observation for episode in rows]
     batch = ObservationBatch.from_observations(observations, device=device)
 
-    # Stacks each observation's slot_body_id NumPy array into a single 2D array, 
+    # Stacks each observation's slot_body_id NumPy array into a single 2D array,
     # converts it to a PyTorch tensor, and moves it to device
     np_slot_body_ids = np.stack([observation.slot_body_id for observation in observations])
     slot_body_id = torch.from_numpy(np_slot_body_ids).to(device)
 
-    # Builds a 1D boolean mask on device (e.g., [True, False, True, ...]) 
+    # Builds a 1D boolean mask on device (e.g., [True, False, True, ...])
     # marking which rows belong to real active games (True) versus dummy filler padding (False).
     active_rows = torch.tensor(
         [slot in active for slot in range(slot_count)], dtype=torch.bool, device=device
@@ -708,9 +708,9 @@ def _decide_packed(
     # without mixed precision. run_policy_for_collection leaves its input
     # checks as device flags instead of reading them back to Python.
 
-    # torch.inference_mode(): Disables autograd tracking and 
+    # torch.inference_mode(): Disables autograd tracking and
     # view-tracking overhead—faster and lighter than torch.no_grad()
-    # torch.autocast(..., enabled=False): Forces full 32-bit floating-point (fp32) math even 
+    # torch.autocast(..., enabled=False): Forces full 32-bit floating-point (fp32) math even
     # if an outer scope enabled mixed precision (fp16/bf16), preventing precision drift.
     with torch.inference_mode(), torch.autocast(device_type=device.type, enabled=False):
         output = run_policy_for_collection(policy, batch)
@@ -718,8 +718,8 @@ def _decide_packed(
         flags = torch.cat((policy_validation_flags(batch), score_flags))
         # Stage 4: the turn's only required GPU-to-CPU copy. Packed targets
         # fill the first slot_count * 44 values; the flags follow as 1 or 0.
-        
-        # .reshape(-1) flattens that 2D grid into a 1D list of slot_count * 44 integers 
+
+        # .reshape(-1) flattens that 2D grid into a 1D list of slot_count * 44 integers
         # so it can be joined end-to-end with the 1D flags tensor.
         payload = torch.cat((packed.reshape(-1), flags.to(packed.dtype))).cpu().tolist()
 
@@ -878,7 +878,7 @@ def prepare_evaluation_model(
         raise ValueError(f"policy is on {actual}, but evaluation was requested on {requested}")
     if any(parameter.dtype != torch.float32 for parameter in policy.parameters()):
         raise ValueError(f"{EVALUATION_POLICY_V2} requires float32 policy parameters")
-    
+
     model = copy.deepcopy(policy).eval()
     require_evaluation_mode(model, EVALUATION_POLICY_V2)
     return EvaluationModel(model, actual, evaluation_policy)

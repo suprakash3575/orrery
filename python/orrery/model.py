@@ -817,15 +817,15 @@ def sampled_target_validation_flag(selected_logits: Tensor) -> Tensor:
     """
 
     # 1. torch.isfinite(selected_logits):
-	    # Produces a boolean tensor of the exact same shape as selected_logits, 
-        # marking True for normal finite numbers (e.g., -1.4, 0.0, 3.2) and False 
-        # for NaN, inf, or -inf
+    # Produces a boolean tensor of the exact same shape as selected_logits,
+    # marking True for normal finite numbers (e.g., -1.4, 0.0, 3.2) and False
+    # for NaN, inf, or -inf
     # 2. .any(dim=-1):
-        # Scans across the last dimension (dim=-1, typically the target or action choices 
-        # for a single source/game).
-        # Returns True for a row as long as at least one choice has a finite 
-        # score (even if other illegal choices in that row were masked to -inf).
-        # Returns False only if an entire row is -inf or NaN (meaning zero valid choices exist)
+    # Scans across the last dimension (dim=-1, typically the target or action choices
+    # for a single source/game).
+    # Returns True for a row as long as at least one choice has a finite
+    # score (even if other illegal choices in that row were masked to -inf).
+    # Returns False only if an entire row is -inf or NaN (meaning zero valid choices exist)
     return torch.isfinite(selected_logits).any(dim=-1).all()
 
 
@@ -863,14 +863,14 @@ def _validate_attention_tokens(valid_tokens: Tensor) -> None:
 def _observing_player_is_valid(player_mask: Tensor) -> Tensor:
     """Build the GPU flag used by the eager and deferred learner-slot checks."""
 
-    #  
+    #
     #     Col 0   Col 1   Col 2   Col 3
     # Game 0 [ True,   False,  True,   False ]
     # Game 1 [ True,   True,   False,  False ]
     # Game 2 [ True,   False,  False,  False ]
     #         ▲
     #         └─ player_mask[:, 0] grabs [True, True, True]
-    # 
+    #
     return player_mask[:, 0].all()
 
 

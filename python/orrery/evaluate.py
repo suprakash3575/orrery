@@ -131,14 +131,14 @@ def run_held_out_evaluation(
     # archive, or a missing GPU, therefore cannot waste an evaluation pool.
     loader = candidate_loader or load_archived_candidate
     candidate = loader(archive_directory, device=device)
-    
+
     # Evaluation does not require the same number of simultaneous games as
     # training. When the user gives no override, reuse the archived run's
     # environment count so memory and process behavior remain familiar.
     if batch_size is None:
         batch_size = candidate.config.environment_count
     validate_evaluation_batch_size(batch_size)
-    
+
     # Make the evaluator's private copy of the model now, on its device. The
     # copy is a fresh allocation, so an out-of-memory error or a mismatched
     # evaluator surfaces here, while the pool is still unspent.
