@@ -267,6 +267,22 @@ archive. `runs/evaluation-pools-v1.json` records which pools have been used;
 keep it with your runs, because deleting it would let a used pool be offered
 again.
 
+## Inspect supervised fine-tuning batches
+
+With a checked training split, run this from `python/` to measure padding
+before training.
+
+```bash
+uv run --group llm python -m scripts.sft_batches ../runs/o2/reports/train/split-report.json \
+  --seed 1 --window 1000 --tokens-per-update 50000 --token-budget 25000
+```
+
+Sorting 1,000 shuffled examples at a time groups similar lengths to reduce
+padding. Each weight change groups whole examples up to a target of 50,000 real
+tokens. Each batch fits 25,000 tokens including padding. Lowering the batch
+budget can split the work into more batches while keeping the same examples
+together for each weight change.
+
 ## Run the checks
 
 ```bash

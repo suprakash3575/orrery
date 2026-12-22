@@ -5,6 +5,8 @@ model = "tiny"
 train_report = "../../runs/o2/reports/train/split-report.json"
 validation_report = "../../runs/o2/reports/validation/split-report.json"
 seed = 1
+# Sort this many shuffled examples together to reduce padding.
+window = 1000
 # At least the longest example (4,911 tokens in today's split), because an
 # example is never cut short to fit a batch.
 token_budget = 25000

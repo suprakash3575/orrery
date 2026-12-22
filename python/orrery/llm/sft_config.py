@@ -33,6 +33,9 @@ class RunConfig:
     # Controls the training shuffle and random draws in Python and PyTorch.
     seed: int
 
+    # Number of shuffled examples to sort together by length before forming updates.
+    window: int = field(metadata={"min": 1})
+
     # Maximum tokens in a padded batch, calculated as the longest row length × number of rows.
     token_budget: int = field(metadata={"min": 1})
 

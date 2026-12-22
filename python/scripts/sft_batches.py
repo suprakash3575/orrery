@@ -3,7 +3,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from orrery.llm.data import SplitRefused, epoch_batches, load_examples, read_checked_split
+from orrery.llm.data import SplitRefused, epoch_updates, fill_batches, load_examples, read_checked_split
 from orrery.llm.tokenizer import load_tokenizer
 
 
@@ -11,7 +11,7 @@ def positive_int(text: str) -> int:
     """Read a whole number of at least 1, for argparse.
 
     Checked while the arguments are read, so a bad value such as
-    --window 0 stops at once with a usage message, before the tokenizer
+    --tokens-per-update 0 stops at once with a usage message, before the tokenizer
     loads and the split is tokenized.
     """
 
@@ -27,21 +27,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--split", choices=("train", "validation"), default="train")
     parser.add_argument("--token-budget", type=positive_int, required=True)
     parser.add_argument("--seed", type=int, required=True)
-    # How many shuffled examples are sorted and batched together.
-    parser.add_argument("--window", type=positive_int, required=True)
+    parser.add_argument(
+        "--window", type=positive_int, required=True, help="examples to sort together by length"
+    )
+    # Target number of real tokens per weight change.
+    parser.add_argument("--tokens-per-update", type=positive_int, required=True)
     args = parser.parse_args(argv)
 
     try:
         split = read_checked_split(args.split_report, expected=args.split)
         tokenizer = load_tokenizer()
         examples = load_examples(split, tokenizer)
-        # Only the first epoch is needed to count the batches and tokens.
-        # Later epochs shuffle in a different order, but they hold the same
-        # examples, so their totals come out about the same. Building them
-        # would only repeat the work.
-        batches = epoch_batches(
-            examples, args.token_budget, tokenizer.pad_token_id, args.seed, epoch=0, window=args.window
-        )
+        updates = epoch_updates(examples, args.tokens_per_update, args.seed, epoch=0, window=args.window)
+        # Count one update at a time so we never hold a padded epoch in memory.
+        real = padding = batch_count = 0
+        for update in updates:
+            for batch in fill_batches(update, args.token_budget, tokenizer.pad_token_id):
+                real += batch.real_tokens
+                padding += batch.padding_tokens
+                batch_count += 1
     except SplitRefused as error:
         print(error, file=sys.stderr)
         return 1
@@ -55,10 +59,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 1
 
-    real = sum(b.real_tokens for b in batches)
-    padding = sum(b.padding_tokens for b in batches)
     print(
-        f"window {args.window:,}: {len(examples):,} examples in {len(batches):,} batches; "
+        f"{len(examples):,} examples in {len(updates):,} updates and {batch_count:,} batches; "
         f"{real:,} real tokens, {padding / (real + padding):.1%} padding"
     )
     print(
