@@ -15,11 +15,14 @@ import torch
 
 from orrery.env_client import REPOSITORY_ROOT
 from orrery.llm import models, sft
+from orrery.llm.adamw import count_updates, lr_factor, make_optimizer, make_scheduler
 from orrery.llm.data import Example, make_batch
+from orrery.llm.loss import answer_logits, summed_answer_loss
 from orrery.llm.models import Models, build_tiny_model, load_for_training
 from orrery.llm.sequence import build_training_sequence
-from orrery.llm.sft import answer_logits, load_config, seed_everything, to_tensors
-from orrery.llm.sft_config import parse_config
+from orrery.llm.sft import seed_everything
+from orrery.llm.sft_config import load_config, parse_config
+from orrery.llm.tensors import to_tensors
 
 if TYPE_CHECKING:
     from transformers import Qwen3ForCausalLM
@@ -288,7 +291,7 @@ def test_answer_only_loss_and_gradients_match_full_model(tiny):
     # pass. Otherwise PyTorch would add the two sets of gradients together.
     tiny.zero_grad(set_to_none=True)
     logits, targets = answer_logits(tiny, tensors)
-    loss_sum, count = sft.summed_answer_loss(logits, targets)
+    loss_sum, count = summed_answer_loss(logits, targets)
     assert count == 5
     loss = loss_sum / count
     torch.testing.assert_close(loss, full_loss)
@@ -315,21 +318,21 @@ def cfg():
 
 def test_summed_answer_loss_rejects_empty_targets():
     with pytest.raises(ValueError, match="no graded"):
-        sft.summed_answer_loss(torch.empty(0, 2), torch.empty(0, dtype=torch.long))
+        summed_answer_loss(torch.empty(0, 2), torch.empty(0, dtype=torch.long))
 
 
 def test_count_updates_respects_epochs_and_limit(cfg):
     examples = [make_example("ab", "c")] * 5
     cfg = replace(cfg, epochs=2, tokens_per_update=2 * examples[0].length)
-    assert sft.count_updates(examples, cfg) == 3
-    assert sft.count_updates(examples, replace(cfg, max_updates=0)) == 6
+    assert count_updates(examples, cfg) == 3
+    assert count_updates(examples, replace(cfg, max_updates=0)) == 6
 
 
 def test_schedule_warms_up_then_falls_to_zero():
-    assert [sft.lr_factor(i, 2, 6) for i in range(7)] == pytest.approx(
+    assert [lr_factor(i, 2, 6) for i in range(7)] == pytest.approx(
         [0.5, 1, 1, 0.85355339, 0.5, 0.14644661, 0]
     )
-    assert sft.lr_factor(0, 0, 6) == 1
+    assert lr_factor(0, 0, 6) == 1
 
 
 def test_accumulated_gradients_match_one_batch(tiny, cfg):
@@ -351,10 +354,10 @@ def test_accumulated_gradients_match_one_batch(tiny, cfg):
 def test_loss_falls_on_two_examples(tiny, cfg):
     update = [make_example("ab", "c"), make_example("abcd", "ef")]
     cfg = replace(cfg, token_budget=update[1].length)
-    optimizer = sft.make_optimizer(tiny, cfg)
+    optimizer = make_optimizer(tiny, cfg)
     # The cosine schedule spends about half the run below half the peak rate.
     steps = 40
-    scheduler = sft.make_scheduler(optimizer, cfg, total=steps)
+    scheduler = make_scheduler(optimizer, cfg, total=steps)
     results = [
         sft.train_update(tiny, optimizer, scheduler, update, 0, cfg, NoTimer(), "test") for _ in range(steps)
     ]
@@ -370,8 +373,8 @@ def test_loss_falls_on_two_examples(tiny, cfg):
 
 def test_optimizer_weights_stay_fp32(tiny, cfg):
     cfg = replace(cfg, precision="bf16")
-    optimizer = sft.make_optimizer(tiny, cfg)
-    scheduler = sft.make_scheduler(optimizer, cfg, total=3)
+    optimizer = make_optimizer(tiny, cfg)
+    scheduler = make_scheduler(optimizer, cfg, total=3)
     sft.train_update(tiny, optimizer, scheduler, [make_example("ab", "c")], 0, cfg, NoTimer(), "test")
     assert all(p.dtype == torch.float32 for p in tiny.parameters())
     assert all(state["exp_avg"].dtype == torch.float32 for state in optimizer.state.values())
@@ -379,8 +382,8 @@ def test_optimizer_weights_stay_fp32(tiny, cfg):
 
 @pytest.mark.parametrize("bad", ["gradient", "loss"])
 def test_invalid_values_stop_before_the_step(tiny, cfg, monkeypatch, bad):
-    optimizer = sft.make_optimizer(tiny, cfg)
-    scheduler = sft.make_scheduler(optimizer, cfg, total=3)
+    optimizer = make_optimizer(tiny, cfg)
+    scheduler = make_scheduler(optimizer, cfg, total=3)
 
     def step():
         sft.train_update(tiny, optimizer, scheduler, [make_example("ab", "c")], 0, cfg, NoTimer(), "test")
@@ -391,10 +394,8 @@ def test_invalid_values_stop_before_the_step(tiny, cfg, monkeypatch, bad):
         tiny.lm_head.weight.register_hook(lambda grad: torch.full_like(grad, float("inf")))
     else:
         # Adding infinity changes the reported loss while keeping its gradient finite.
-        original = sft.summed_answer_loss
-
         def invalid_loss(logits, targets):
-            loss, count = original(logits, targets)
+            loss, count = summed_answer_loss(logits, targets)
             return loss + float("inf"), count
 
         monkeypatch.setattr(sft, "summed_answer_loss", invalid_loss)

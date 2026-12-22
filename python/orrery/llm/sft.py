@@ -4,9 +4,9 @@ SFT, supervised fine-tuning, shows a pretrained model many worked examples
 and nudges its weights towards the right answers. Here an example is a board
 and the move the teacher played on it.
 
-This module coordinates one weight update across batches. models.py loads
-the model, loss.py scores the answers, and adamw.py sets up the optimizer
-and its learning rates. The helpers remain available here for callers.
+This module coordinates one weight update across batches. tensors.py moves
+batches to the training device, loss.py scores the answers, and adamw.py
+sets up the optimizer and its learning rates.
 """
 
 from __future__ import annotations
@@ -19,34 +19,14 @@ from typing import TYPE_CHECKING, Protocol
 
 import torch
 
-from .adamw import count_updates, lr_factor, make_optimizer, make_scheduler, total_grad_norm
+from .adamw import total_grad_norm
 from .data import Batch, Example, fill_batches
-from .loss import TensorBatch, answer_logits, graded_tokens, summed_answer_loss, to_tensors
-from .sft_config import RunConfig, device_available, load_config
+from .loss import answer_logits, graded_tokens, summed_answer_loss
+from .sft_config import RunConfig
+from .tensors import to_tensors
 
 if TYPE_CHECKING:
     from transformers import Qwen3ForCausalLM
-
-__all__ = [
-    "RunConfig",
-    "TensorBatch",
-    "UpdateResult",
-    "accumulate_gradients",
-    "answer_logits",
-    "autocast",
-    "count_updates",
-    "device_available",
-    "graded_tokens",
-    "load_config",
-    "lr_factor",
-    "make_optimizer",
-    "make_scheduler",
-    "seed_everything",
-    "summed_answer_loss",
-    "to_tensors",
-    "total_grad_norm",
-    "train_update",
-]
 
 
 def seed_everything(seed: int) -> None:
