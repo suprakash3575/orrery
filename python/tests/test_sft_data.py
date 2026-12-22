@@ -14,12 +14,12 @@ from orrery.llm.data import (
     CURRENT_COUNTING,
     Example,
     SplitRefused,
-    epoch_batches,
+    cut_into_updates,
+    epoch_updates,
     fill_batches,
     load_examples,
     make_batch,
     read_checked_split,
-    window_batches,
 )
 from orrery.llm.sequence import SEPARATOR
 from scripts import sft_batches
@@ -131,36 +131,66 @@ def test_batches_stay_under_token_budget():
         fill_batches([example(4911)], token_budget=4000, pad_id=PAD_ID)
 
 
-def test_same_seed_gives_same_batches():
-    # Eighteen lengths and a small budget, so an epoch has several batches
-    # whose order the shuffle decides. A window of 6 gives 3 windows.
+def test_epoch_updates_repeat_without_changing_input():
     examples = [example(n) for n in range(3, 21)]
-
-    # Reseed the global generator differently before each call: epoch_batches
-    # must use its own, so the global one can't change the order.
+    original = examples.copy()
     random.seed(1)
-    first = epoch_batches(examples, token_budget=24, pad_id=PAD_ID, seed=7, epoch=0, window=6)
+    first = epoch_updates(examples, 30, seed=7, epoch=0, window=4)
     random.seed(2)
-    again = epoch_batches(examples, token_budget=24, pad_id=PAD_ID, seed=7, epoch=0, window=6)
-    next_epoch = epoch_batches(examples, token_budget=24, pad_id=PAD_ID, seed=7, epoch=1, window=6)
+    assert first == epoch_updates(examples, 30, seed=7, epoch=0, window=4)
+    assert first != epoch_updates(examples, 30, seed=7, epoch=1, window=4)
+    assert examples == original
+    assert sorted(e.length for group in first for e in group) == list(range(3, 21))
 
-    assert first == again
-    assert first != next_epoch
+
+@pytest.mark.parametrize(
+    ("lengths", "sizes"),
+    [
+        ([], []),
+        ([40, 40, 40, 40], [2, 2]),
+        ([40, 40, 10], [2, 1]),
+        ([40, 100, 40], [1, 1, 1]),
+    ],
+)
+def test_cut_into_updates_preserves_whole_examples(lengths, sizes):
+    examples = [example(n) for n in lengths]
+    updates = cut_into_updates(examples, 80)
+    assert [len(group) for group in updates] == sizes
+    assert [item for group in updates for item in group] == examples
 
 
-def test_windows_keep_examples_apart():
-    # The plan's example: A to H are 400 to 470 tokens, shuffled to C G A F | H B E D.
-    a, b, c, d, e, f, g, h = (example(n) for n in (400, 410, 420, 430, 440, 450, 460, 470))
+def test_window_sorting_reduces_padding():
+    examples = [example(n) for n in (400, 420, 580, 600)]
+    # Seed 7 shuffles to 600, 420, 400, 580. Sorting before cutting
+    # pairs 400 with 420 and 580 with 600. The final shuffle swaps them.
+    updates = epoch_updates(examples, 1180, seed=7, epoch=0, window=4)
+    assert updates == [examples[2:], examples[:2]]
+    assert sum(make_batch(group, PAD_ID).padding_tokens for group in updates) == 40
 
-    batches = window_batches([c, g, a, f, h, b, e, d], window=4, token_budget=1000, pad_id=PAD_ID)
 
-    # Window 1 gives AC and FG; window 2 gives BD and EH. A and B never share a batch.
-    assert [[sum(row) for row in batch.attention_mask] for batch in batches] == [
-        [400, 420],
-        [450, 460],
-        [410, 430],
-        [440, 470],
-    ]
+def test_updates_continue_across_alternating_windows():
+    examples = [example(n) for n in range(400, 480, 10)]
+    # The first window totals 1,790. Its last row (470) is followed
+    # by the longest row of the next window (450), filling 2,240 exactly.
+    updates = epoch_updates(examples, 2240, seed=7, epoch=0, window=4)
+    assert [[e.length for e in group] for group in updates] == [[420, 440, 460, 470, 450], [430, 410, 400]]
+
+
+def test_epoch_updates_rejects_zero_window():
+    with pytest.raises(ValueError, match="window"):
+        epoch_updates([], 100, seed=7, epoch=0, window=0)
+
+
+def test_updates_do_not_depend_on_batch_budget():
+    examples = [example(n) for n in range(400, 480, 10)]
+    updates = epoch_updates(examples, 1800, seed=7, epoch=0, window=4)
+    for budget, count in [(1000, 2), (2000, 1)]:
+        groups = []
+        for update in updates:
+            batches = fill_batches(update, budget, PAD_ID)
+            assert len(batches) == count
+            groups.append([sum(row) for batch in batches for row in batch.attention_mask])
+        assert groups == [[420, 440, 460, 470], [400, 410, 430, 450]]
 
 
 def test_real_tokens_exclude_padding():
@@ -235,23 +265,48 @@ def test_sft_batches_reports_an_empty_split(tmp_path, monkeypatch, capsys, stub_
     stub_tokenizer.pad_token_id = PAD_ID
     monkeypatch.setattr(sft_batches, "load_tokenizer", lambda: stub_tokenizer)
 
-    status = sft_batches.main([str(report_path), "--token-budget", "100", "--seed", "1", "--window", "10"])
+    status = sft_batches.main(
+        [
+            str(report_path),
+            "--token-budget",
+            "100",
+            "--seed",
+            "1",
+            "--window",
+            "10",
+            "--tokens-per-update",
+            "10",
+        ]
+    )
 
     # A clear message and a failing status, not a ZeroDivisionError.
     assert status == 1
     assert "the split has no examples" in capsys.readouterr().err
 
 
-def test_sft_batches_refuses_window_zero_before_loading(monkeypatch, capsys):
-    # If the tokenizer were loaded, the bad window was only found after the
+@pytest.mark.parametrize(("window", "target"), [("0", "10"), ("10", "0")])
+def test_sft_batches_refuses_zero_before_loading(monkeypatch, capsys, window, target):
+    # If the tokenizer were loaded, the bad target was only found after the
     # slow part. The report path doesn't need to exist: parsing stops first.
     def load_tokenizer():
-        raise AssertionError("the tokenizer was loaded before the window was checked")
+        raise AssertionError("the tokenizer was loaded before the target was checked")
 
     monkeypatch.setattr(sft_batches, "load_tokenizer", load_tokenizer)
 
     with pytest.raises(SystemExit) as stopped:
-        sft_batches.main(["split-report.json", "--token-budget", "100", "--seed", "1", "--window", "0"])
+        sft_batches.main(
+            [
+                "split-report.json",
+                "--token-budget",
+                "100",
+                "--seed",
+                "1",
+                "--window",
+                window,
+                "--tokens-per-update",
+                target,
+            ]
+        )
 
     # argparse exits with status 2 for a bad argument, after printing why.
     assert stopped.value.code == 2

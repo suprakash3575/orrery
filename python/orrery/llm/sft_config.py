@@ -33,6 +33,9 @@ class RunConfig:
     # Controls the training shuffle and random draws in Python and PyTorch.
     seed: int
 
+    # Number of shuffled examples to sort together by length before forming updates.
+    window: int = field(metadata={"min": 1})
+
     # Maximum tokens in a padded batch, calculated as the longest row length × number of rows.
     token_budget: int = field(metadata={"min": 1})
 
@@ -50,6 +53,9 @@ class RunConfig:
 
     # How strongly AdamW pulls weights toward zero. Set to 0 to disable weight decay.
     weight_decay: float
+
+    # Maximum combined gradient length per update. Zero disables clipping.
+    max_grad_norm: float
 
     # The only supported method, "full", trains every weight.
     method: str
@@ -141,6 +147,10 @@ def _validate_config(cfg: RunConfig, path: Path) -> None:
         raise ValueError(f"{path}: learning_rate must be a finite number above 0, not {cfg.learning_rate}")
     if not (math.isfinite(cfg.weight_decay) and cfg.weight_decay >= 0):
         raise ValueError(f"{path}: weight_decay must be a finite number, 0 or above, not {cfg.weight_decay}")
+    if not (math.isfinite(cfg.max_grad_norm) and cfg.max_grad_norm >= 0):
+        raise ValueError(
+            f"{path}: max_grad_norm must be a finite number, 0 or above, not {cfg.max_grad_norm}"
+        )
     if cfg.method != "full":
         raise ValueError(f"{path}: method {cfg.method!r} isn't supported yet; use 'full'")
     if cfg.precision not in ("bf16", "fp32"):

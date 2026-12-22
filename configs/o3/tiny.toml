@@ -5,6 +5,8 @@ model = "tiny"
 train_report = "../../runs/o2/reports/train/split-report.json"
 validation_report = "../../runs/o2/reports/validation/split-report.json"
 seed = 1
+# Sort this many shuffled examples together to reduce padding.
+window = 1000
 # At least the longest example (4,911 tokens in today's split), because an
 # example is never cut short to fit a batch.
 token_budget = 25000
@@ -13,6 +15,8 @@ epochs = 1
 learning_rate = 1e-3
 warmup_updates = 2
 weight_decay = 0.0
+# Limit the combined gradient length before AdamW steps. Set to 0 to disable.
+max_grad_norm = 1.0
 method = "full"
 precision = "fp32"
 device = "cpu"

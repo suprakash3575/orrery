@@ -177,7 +177,8 @@ def fill_batches(examples: list[Example], token_budget: int, pad_id: int) -> lis
     Example: token_budget 4,000, and six examples in their shuffled order:
         A 1,900   B 600   C 1,850   D 700   E 1,800   F 650
     """
-    batches, current = list(), list()
+    batches: list[Batch] = []
+    current: list[Example] = []
     # sorted() is stable: examples of equal length keep their shuffled order.
     # Sorted: B 600, F 650, D 700, E 1,800, C 1,850, A 1,900.
     sorted_examples = sorted(examples, key=lambda e: e.length)
@@ -200,7 +201,7 @@ def fill_batches(examples: list[Example], token_budget: int, pad_id: int) -> lis
         #   A: 1,900 × 3 = 5,700, over 4,000: close [E, C], A starts batch 3.
         if current and e.length * (len(current) + 1) > token_budget:
             batches.append(make_batch(current, pad_id))
-            current = list()
+            current = []
         current.append(e)
     # The loop ends with A still waiting in current: close it as the last batch.
     if current:
@@ -210,38 +211,65 @@ def fill_batches(examples: list[Example], token_budget: int, pad_id: int) -> lis
     return batches
 
 
-def window_batches(order: list[Example], window: int, token_budget: int, pad_id: int) -> list[Batch]:
-    """Sort and batch each window of `order` on its own.
+def cut_into_updates(order: list[Example], tokens_per_update: int) -> list[list[Example]]:
+    """Group whole examples by real token count, before padding or sorting."""
+    if tokens_per_update < 1:
+        raise ValueError("tokens_per_update must be at least 1")
 
-    A window is a slice of the shuffled examples. Examples in different
-    windows never share a batch, so each epoch's shuffle gives them new
-    batch partners.
+    updates: list[list[Example]] = []
+    current: list[Example] = []
+    real = 0
+    for example in order:
+        # A single example can exceed the target. Keep it intact in its
+        # own update. Only the batch budget is a hard memory limit.
+        if current and real + example.length > tokens_per_update:
+            updates.append(current)
+            current, real = [], 0
+        current.append(example)
+        real += example.length
+    if current:
+        updates.append(current)
+    return updates
 
-    Example: A to H are 400 to 470 tokens, the order is C G A F H B E D,
-    the window is 4 and the budget is 1,000:
-        window C G A F sorts to A C F G: batches AC, FG
-        window H B E D sorts to B D E H: batches BD, EH
-    A and B are in different windows, so they can't share a batch.
+
+def epoch_updates(
+    examples: list[Example], tokens_per_update: int, seed: int, epoch: int, window: int
+) -> list[list[Example]]:
+    """Choose which examples change the weights together in one pass.
+
+    With seed 7, epoch 0 and windows of four examples, A through H
+    have lengths 400, 410, ..., 470. At a target of 1,800 real tokens:
+
+        Shuffled windows              G H C E | A D B F
+        Sorted windows                C E G H | F D B A
+        Updates before final shuffle  [C E G H] [F D B A]
+        Real tokens                      1,790     1,690
+
+    The batch budget only affects how each update fits in memory.
     """
-    # A window below 1 makes no sense. A negative one would also fail
-    # silently: range() would give no windows, so no batches at all.
     if window < 1:
-        raise ValueError(f"window must be at least 1, not {window}")
-    batches = []
-    # order[0:4], then order[4:8], and so on. The last window may be shorter.
-    for start in range(0, len(order), window):
-        batches += fill_batches(order[start : start + window], token_budget, pad_id)
-    return batches
+        raise ValueError("window must be at least 1")
 
-
-def epoch_batches(
-    examples: list[Example], token_budget: int, pad_id: int, seed: int, epoch: int, window: int
-) -> list[Batch]:
-    """The batches for one epoch, in training order."""
-    # A generator of its own: other code calling random can't move it along.
+    # With seed 7, epochs 0 and 1 use 7 and 8. A private generator lets us
+    # replay either epoch even if other code draws random numbers first.
     rng = random.Random(seed + epoch)
+
+    # shuffle() reorders a list in place. Copy it so every epoch starts
+    # from the same input order, mixing turns from across the loaded games.
     order = list(examples)
-    rng.shuffle(order)  # a new order each epoch, so new windows
-    batches = window_batches(order, window, token_budget, pad_id)
-    rng.shuffle(batches)  # long and short batches mix through the epoch
-    return batches
+    rng.shuffle(order)
+
+    # Group similar lengths to reduce padding. Alternate direction so
+    # neighbouring windows meet long-to-long or short-to-short.
+    for index, start in enumerate(range(0, len(order), window)):
+        stop = start + window
+        order[start:stop] = sorted(
+            order[start:stop], key=lambda example: example.length, reverse=index % 2 == 1
+        )
+
+    # Cut once so an unfinished update can continue into the next window.
+    # Shuffle whole updates to mix short and long examples across the epoch
+    # without changing which examples contribute to each weight change.
+    updates = cut_into_updates(order, tokens_per_update)
+    rng.shuffle(updates)
+    return updates

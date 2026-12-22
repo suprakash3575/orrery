@@ -4,20 +4,32 @@ from __future__ import annotations
 
 import random
 import re
+from contextlib import nullcontext
+from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
 import pytest
 import torch
-from torch.nn.functional import cross_entropy
 
 from orrery.env_client import REPOSITORY_ROOT
-from orrery.llm import models
+from orrery.llm import models, sft
+from orrery.llm.adamw import (
+    clip_gradients,
+    count_updates,
+    lr_factor,
+    make_optimizer,
+    make_scheduler,
+    total_grad_norm,
+)
 from orrery.llm.data import Example, make_batch
+from orrery.llm.loss import answer_logits, summed_answer_loss
 from orrery.llm.models import Models, build_tiny_model, load_for_training
 from orrery.llm.sequence import build_training_sequence
-from orrery.llm.sft import answer_logits, load_config, seed_everything, to_tensors
-from orrery.llm.sft_config import parse_config
+from orrery.llm.sft import seed_everything
+from orrery.llm.sft_config import load_config, parse_config
+from orrery.llm.tensors import to_tensors
 
 if TYPE_CHECKING:
     from transformers import Qwen3ForCausalLM
@@ -39,6 +51,8 @@ def test_tiny_config_loads():
     cfg, data = load_config(TINY_CONFIG)
     assert data == TINY_CONFIG.read_bytes()
     assert cfg.model == "tiny"
+    assert cfg.window == 1000
+    assert cfg.max_grad_norm == 1.0
     reports = REPOSITORY_ROOT / "runs" / "o2" / "reports"
     assert cfg.train_report == (reports / "train" / "split-report.json").resolve()
     assert cfg.validation_report == (reports / "validation" / "split-report.json").resolve()
@@ -94,12 +108,16 @@ def test_config_takes_a_whole_number_where_a_float_is_meant(tmp_path):
         ('out_dir = "   "', "out_dir must be a non-empty path"),
         ("validation_report = 1", "wrong type for validation_report"),
         ("learning_rate = " + "9" * 320, "learning_rate is too large for a float"),
+        ("max_grad_norm = -1", "max_grad_norm must be a finite number"),
+        ("max_grad_norm = nan", "max_grad_norm must be a finite number"),
+        ("max_grad_norm = inf", "max_grad_norm must be a finite number"),
         ("weight_decay = nan", "weight_decay must be a finite number"),
         ("weight_decay = inf", "weight_decay must be a finite number"),
         ("epochs = true", "wrong type for epochs"),  # a bool is not a count
         ("max_updates = 1.5", "wrong type for max_updates"),
         ("timers = 1", "wrong type for timers"),
         ("learning_rate = true", "wrong type for learning_rate"),
+        ("window = 0", "window must be at least 1"),
         ("epochs = 0", "epochs must be at least 1"),
         ("warmup_updates = -1", "warmup_updates can't be negative"),
         ("learning_rate = 0.0", "learning_rate must be a finite number above 0"),
@@ -278,13 +296,16 @@ def test_answer_only_loss_and_gradients_match_full_model(tiny):
         use_cache=False,
     ).loss
     full_loss.backward()
-    expected = {name: param.grad for name, param in tiny.named_parameters()}
+    # Keep a separate copy in case the next pass reuses the gradient buffers.
+    expected = {name: param.grad.clone() for name, param in tiny.named_parameters()}
 
     # Clear the model's references to the first gradients before the second
     # pass. Otherwise PyTorch would add the two sets of gradients together.
     tiny.zero_grad(set_to_none=True)
     logits, targets = answer_logits(tiny, tensors)
-    loss = cross_entropy(logits, targets)
+    loss_sum, count = summed_answer_loss(logits, targets)
+    assert count == 5
+    loss = loss_sum / count
     torch.testing.assert_close(loss, full_loss)
     loss.backward()
     for name, param in tiny.named_parameters():
@@ -292,3 +313,154 @@ def test_answer_only_loss_and_gradients_match_full_model(tiny):
         torch.testing.assert_close(
             param.grad, expected[name], msg=lambda message, name=name: f"{name}: {message}"
         )
+
+
+class NoTimer:
+    def reset(self):
+        self.seconds = {}
+
+    def phase(self, name):
+        return nullcontext()
+
+
+@pytest.fixture
+def cfg():
+    return load_config(TINY_CONFIG)[0]
+
+
+def test_summed_answer_loss_rejects_empty_targets():
+    with pytest.raises(ValueError, match="no graded"):
+        summed_answer_loss(torch.empty(0, 2), torch.empty(0, dtype=torch.long))
+
+
+def test_count_updates_respects_epochs_and_limit(cfg):
+    examples = [make_example("ab", "c")] * 5
+    cfg = replace(cfg, epochs=2, tokens_per_update=2 * examples[0].length)
+    assert count_updates(examples, cfg) == 3
+    assert count_updates(examples, replace(cfg, max_updates=0)) == 6
+
+
+def test_schedule_warms_up_then_falls_to_zero():
+    assert [lr_factor(i, 2, 6) for i in range(7)] == pytest.approx(
+        [0.5, 1, 1, 0.85355339, 0.5, 0.14644661, 0]
+    )
+    assert lr_factor(0, 0, 6) == 1
+
+
+def test_schedule_stays_at_zero_after_last_update():
+    assert lr_factor(7, 2, 6) == 0
+    assert lr_factor(10, 2, 6) == 0  # The cosine would otherwise reach its peak again.
+    assert lr_factor(6, 8, 6) == 0  # The run ended during warm-up.
+
+
+def test_accumulated_gradients_match_one_batch(tiny, cfg):
+    a, b = make_example("ab", "c"), make_example("abcde", "fgh")
+
+    # Compare before AdamW steps. Its first weight change can hide a
+    # scaling error when the two gradients have the same sign.
+    def gradients(groups):
+        tiny.zero_grad(set_to_none=True)
+        batches = [make_batch(group, pad_id=0) for group in groups]
+        loss = sft.accumulate_gradients(tiny, batches, cfg, NoTimer())
+        # Clearing gradients in place must not overwrite the first result.
+        return loss, [p.grad.clone() for p in tiny.parameters()]
+
+    together = gradients([[a, b]])
+    apart = gradients([[a], [b]])
+    torch.testing.assert_close(together, apart, rtol=1e-4, atol=1e-6)
+
+
+def test_loss_falls_on_two_examples(tiny, cfg):
+    update = [make_example("ab", "c"), make_example("abcd", "ef")]
+    cfg = replace(cfg, token_budget=update[1].length)
+    optimizer = make_optimizer(tiny, cfg)
+    # The cosine schedule spends about half the run below half the peak rate.
+    steps = 40
+    scheduler = make_scheduler(optimizer, cfg, total=steps)
+    results = [
+        sft.train_update(tiny, optimizer, scheduler, update, 0, cfg, NoTimer(), "test") for _ in range(steps)
+    ]
+    first = results[0]
+    assert first.real_tokens == sum(e.length for e in update)
+    assert first.padding_tokens == 0
+    assert first.graded_tokens == 5
+    assert first.grad_norm > 0
+    assert [r.learning_rate for r in results[:3]] == pytest.approx([0.0005, 0.001, 0.001])
+    assert results[-1].loss < first.loss / 2
+    assert all(p.grad is None for p in tiny.parameters())
+
+
+def test_optimizer_weights_stay_fp32(tiny, cfg):
+    cfg = replace(cfg, precision="bf16")
+    optimizer = make_optimizer(tiny, cfg)
+    scheduler = make_scheduler(optimizer, cfg, total=3)
+    sft.train_update(tiny, optimizer, scheduler, [make_example("ab", "c")], 0, cfg, NoTimer(), "test")
+    assert all(p.dtype == torch.float32 for p in tiny.parameters())
+    assert all(state["exp_avg"].dtype == torch.float32 for state in optimizer.state.values())
+
+
+@pytest.mark.parametrize("bad", ["gradient", "loss"])
+@pytest.mark.parametrize("limit", [0.0, 1.0])
+def test_invalid_values_stop_before_the_step(tiny, cfg, monkeypatch, bad, limit):
+    cfg = replace(cfg, max_grad_norm=limit)
+    optimizer = make_optimizer(tiny, cfg)
+    scheduler = make_scheduler(optimizer, cfg, total=3)
+
+    def step():
+        sft.train_update(tiny, optimizer, scheduler, [make_example("ab", "c")], 0, cfg, NoTimer(), "test")
+
+    step()  # Give AdamW real history to protect.
+    before = deepcopy((tiny.state_dict(), optimizer.state_dict(), scheduler.state_dict()))
+    if bad == "gradient":
+        tiny.lm_head.weight.register_hook(lambda grad: torch.full_like(grad, float("inf")))
+    else:
+        # Adding infinity changes the reported loss while keeping its gradient finite.
+        def invalid_loss(logits, targets):
+            loss, count = summed_answer_loss(logits, targets)
+            return loss + float("inf"), count
+
+        monkeypatch.setattr(sft, "summed_answer_loss", invalid_loss)
+    with pytest.raises(FloatingPointError, match="test: loss .*gradient norm"):
+        step()
+    assert all(p.grad is None for p in tiny.parameters())
+    torch.testing.assert_close(
+        (tiny.state_dict(), optimizer.state_dict(), scheduler.state_dict()), before, rtol=0, atol=0
+    )
+
+
+def test_missing_gradients_are_distinct_from_zero_gradients(tiny):
+    with pytest.raises(RuntimeError, match="No gradients found"):
+        total_grad_norm(tiny)
+    with pytest.raises(RuntimeError, match="No gradients found"):
+        clip_gradients(tiny, 1.0)
+
+    weight = tiny.lm_head.weight
+    weight.grad = torch.zeros_like(weight)
+    assert total_grad_norm(tiny) == 0
+    assert clip_gradients(tiny, 1.0) == 0
+
+
+@pytest.mark.parametrize("limit", [0.0, 1.0, 1000.0])
+def test_clipping_uses_the_whole_update_and_reports_original_norm(tiny, cfg, limit):
+    update = [make_example("ab", "c"), make_example("abcd", "ef")]
+    # Get the unmodified gradients from a single batch for comparison.
+    sft.accumulate_gradients(tiny, [make_batch(update, pad_id=0)], cfg, NoTimer())
+    original = total_grad_norm(tiny)
+    assert 1 < original < 1000
+    scale = 1 / original if limit == 1 else 1
+    expected = [p.grad * scale for p in tiny.parameters()]
+
+    # Force two batches. Inspect the gradients just before AdamW uses them,
+    # since the training step clears them immediately afterwards.
+    cfg = replace(cfg, token_budget=update[1].length, max_grad_norm=limit)
+    optimizer = make_optimizer(tiny, cfg)
+    scheduler = make_scheduler(optimizer, cfg, total=3)
+    observed = []
+
+    def capture_gradients(optimizer, args, kwargs):
+        observed.extend(p.grad.clone() for p in tiny.parameters())
+
+    optimizer.register_step_pre_hook(capture_gradients)
+    result = sft.train_update(tiny, optimizer, scheduler, update, 0, cfg, NoTimer(), "test")
+    assert result.grad_norm == pytest.approx(original, rel=1e-5)
+    torch.testing.assert_close(observed, expected, rtol=1e-4, atol=1e-6)
