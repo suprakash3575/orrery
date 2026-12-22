@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Protocol
 
 import torch
 
-from .adamw import total_grad_norm
+from .adamw import clip_gradients, total_grad_norm
 from .data import Batch, Example, fill_batches
 from .loss import answer_logits, graded_tokens, summed_answer_loss
 from .sft_config import RunConfig
@@ -110,7 +110,7 @@ def accumulate_gradients(
 class UpdateResult:
     # These measurements describe the model just before the weight change.
     loss: float  # Mean penalty per graded token.
-    grad_norm: float  # Combined size of all gradients. For +3 and -4 this is 5.
+    grad_norm: float  # Combined size of all gradients before clipping.
     learning_rate: float
 
     # A row with 3 prompt tokens, 2 answer tokens (including the end) and
@@ -148,7 +148,13 @@ def train_update(
     # running averages from previous successful updates.
     optimizer.zero_grad(set_to_none=True)
     loss = accumulate_gradients(model, batches, cfg, timer).item()
-    grad_norm = total_grad_norm(model)
+
+    # Clip once after all batches contribute. Clipping each batch separately
+    # would make the result depend on how we split the update to fit memory.
+    if cfg.max_grad_norm > 0:
+        grad_norm = clip_gradients(model, cfg.max_grad_norm)
+    else:
+        grad_norm = total_grad_norm(model)
 
     # Even a finite loss can produce an infinite gradient during backward.
     # Reject either failure before AdamW can store invalid values in the

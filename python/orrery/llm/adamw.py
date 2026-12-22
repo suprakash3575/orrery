@@ -47,9 +47,30 @@ def make_scheduler(
     )
 
 
+def _parameters_with_grad(model: Qwen3ForCausalLM) -> list[torch.nn.Parameter]:
+    # A computed gradient of zero is valid. Missing gradients on every
+    # weight mean AdamW has nothing to work with, even if clipping is on.
+    params = [p for p in model.parameters() if p.grad is not None]
+    if not params:
+        raise RuntimeError(
+            "No gradients found. Check that backward() ran and the model has trainable parameters."
+        )
+    return params
+
+
 def total_grad_norm(model: Qwen3ForCausalLM) -> float:
     """The length of all the gradients together, as one long vector."""
-    # Written by hand: torch.nn.utils.get_total_norm() is missing from
-    # older torch versions.
-    norms = [p.grad.detach().norm() for p in model.parameters() if p.grad is not None]
+    # Older torch versions lack torch.nn.utils.get_total_norm().
+    norms = [p.grad.detach().norm() for p in _parameters_with_grad(model)]
     return torch.linalg.vector_norm(torch.stack(norms)).item()
+
+
+def clip_gradients(model: Qwen3ForCausalLM, max_norm: float) -> float:
+    """Limit the combined gradient length and return its original value."""
+    # Gradients of 3 and -4 have length 5. A limit of 2.5 scales both
+    # by the same factor, giving approximately 1.5 and -2.
+    # Return even a non-finite norm so train_update can discard the
+    # gradients and report the failing update before AdamW steps.
+    return torch.nn.utils.clip_grad_norm_(
+        _parameters_with_grad(model), max_norm=max_norm, error_if_nonfinite=False
+    ).item()
