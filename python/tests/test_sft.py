@@ -296,7 +296,8 @@ def test_answer_only_loss_and_gradients_match_full_model(tiny):
         use_cache=False,
     ).loss
     full_loss.backward()
-    expected = {name: param.grad for name, param in tiny.named_parameters()}
+    # Keep a separate copy in case the next pass reuses the gradient buffers.
+    expected = {name: param.grad.clone() for name, param in tiny.named_parameters()}
 
     # Clear the model's references to the first gradients before the second
     # pass. Otherwise PyTorch would add the two sets of gradients together.
@@ -346,6 +347,12 @@ def test_schedule_warms_up_then_falls_to_zero():
     assert lr_factor(0, 0, 6) == 1
 
 
+def test_schedule_stays_at_zero_after_last_update():
+    assert lr_factor(7, 2, 6) == 0
+    assert lr_factor(10, 2, 6) == 0  # The cosine would otherwise reach its peak again.
+    assert lr_factor(6, 8, 6) == 0  # The run ended during warm-up.
+
+
 def test_accumulated_gradients_match_one_batch(tiny, cfg):
     a, b = make_example("ab", "c"), make_example("abcde", "fgh")
 
@@ -355,7 +362,8 @@ def test_accumulated_gradients_match_one_batch(tiny, cfg):
         tiny.zero_grad(set_to_none=True)
         batches = [make_batch(group, pad_id=0) for group in groups]
         loss = sft.accumulate_gradients(tiny, batches, cfg, NoTimer())
-        return loss, [p.grad for p in tiny.parameters()]
+        # Clearing gradients in place must not overwrite the first result.
+        return loss, [p.grad.clone() for p in tiny.parameters()]
 
     together = gradients([[a, b]])
     apart = gradients([[a], [b]])

@@ -30,11 +30,15 @@ def make_optimizer(model: Qwen3ForCausalLM, cfg: RunConfig) -> torch.optim.Optim
 
 def lr_factor(update: int, warmup: int, total: int) -> float:
     """The share of the peak learning rate for one update, counted from 0."""
+    # With six updates, indices 0 through 5 use the schedule. From 6
+    # onward stay at zero, since the cosine would otherwise rise again.
+    if update >= total:
+        return 0.0
     if update < warmup:
         # Rises in equal steps, reaching 1.0 on warm-up's last update.
         return (update + 1) / warmup
     # Progress starts at 0 and reaches 1 after the last update.
-    progress = (update - warmup) / max(1, total - warmup)
+    progress = (update - warmup) / (total - warmup)
     return 0.5 * (1 + math.cos(math.pi * progress))
 
 
