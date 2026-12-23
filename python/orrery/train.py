@@ -471,7 +471,7 @@ def _validation_record(
         "training_environment_steps": environment_steps,
         "validation_boundary": validation_boundary,
         "rejected_actions": result.rejected_actions,
-        "metadata": dict(result.metadata),
+        "metadata": result.metadata.to_dict(),
         # Built field by field, so a new EvaluationOutcome field must be added
         # here too. This one record becomes the evidence file, the
         # checkpoint's validation history, and any archived release evidence.
@@ -508,7 +508,7 @@ def _validation_record(
     # The checked Go metadata already contains the authoritative seed interval.
     # Reusing it here avoids deriving a third copy that could drift from the
     # runner request and the metadata embedded below.
-    seed_range = result.metadata["seed_range"]
+    seed_range = result.metadata.seed_range
     common.update(
         evaluation_policy=config.evaluation_policy,
         # The release record names the opponent these games were played

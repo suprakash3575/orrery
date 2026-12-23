@@ -378,6 +378,12 @@ def test_duplicate_seed_and_seat_spends_pool_without_writing_a_result(
     ("problem", "message"),
     (
         ("result-type", "invalid result type"),
+        ("outcomes-type", "outcomes"),
+        ("metadata-type", "metadata"),
+        ("negative-rejections", "rejected_actions"),
+        ("boolean-rejections", "rejected_actions"),
+        ("fractional-rejections", "rejected_actions"),
+        ("boolean-win", "reward"),
         ("opponent", "metadata 'opponent'"),
         ("mutated-opponent", "metadata 'opponent'"),
         ("mutated-seeds", "metadata 'seed_range'"),
@@ -417,7 +423,20 @@ def test_invalid_runner_contract_spends_pool_without_official_evidence(
             wins=config.held_out_required_wins,
             rejected_actions=0,
         )
-        metadata = dict(result.metadata)
+        if problem == "outcomes-type":
+            return replace(result, outcomes=None)
+        if problem == "metadata-type":
+            return replace(result, metadata=None)
+        if problem == "negative-rejections":
+            return replace(result, rejected_actions=-1)
+        if problem == "boolean-rejections":
+            return replace(result, rejected_actions=False)
+        if problem == "fractional-rejections":
+            return replace(result, rejected_actions=0.5)
+        if problem == "boolean-win":
+            invalid_win = replace(result.outcomes[0], reward=True)
+            return replace(result, outcomes=(invalid_win, *result.outcomes[1:]))
+        metadata = result.metadata.to_dict()
         if problem == "opponent":
             metadata["opponent"] = "wrong-opponent"
         elif problem == "engine-missing":

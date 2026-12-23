@@ -439,12 +439,12 @@ def _evaluation_evidence(
             "protocol": candidate.config.protocol_version,
             "observation": candidate.config.observation_schema,
             "generator": candidate.config.generator_version,
-            "engine": result.metadata["engine"],
+            "engine": result.metadata.engine,
             "players": candidate.config.players,
-            "dimensions": result.metadata["dimensions"],
+            "dimensions": asdict(result.metadata.dimensions),
             # Device, software versions and numeric settings actually used,
             # needed to tell an exact replay from separate evidence.
-            "evaluation": result.metadata["evaluation"],
+            "evaluation": result.metadata.evaluation.to_dict(),
         },
         "command": {
             "environment": list(command),

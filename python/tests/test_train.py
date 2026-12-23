@@ -1630,7 +1630,7 @@ def test_release_validation_plays_heuristic_v2_when_training_used_random_v1(
 
     assert captured["opponent"] == HEURISTIC_V2_OPPONENT
     assert captured["expected_metadata"]["opponent"] == HEURISTIC_V2_OPPONENT
-    assert result.metadata["opponent"] == HEURISTIC_V2_OPPONENT
+    assert result.metadata.opponent == HEURISTIC_V2_OPPONENT
 
 
 def test_pipeline_validation_rechecks_seed_and_seat_completeness() -> None:
@@ -2081,7 +2081,7 @@ def test_mixed_lineup_trains_with_real_go_and_the_pipeline_gate_plays_random_v1(
     requested, gate_result = gate_calls[0]
     assert requested["opponent"] == RANDOM_V1_OPPONENT
     assert requested["expected_metadata"]["opponent"] == RANDOM_V1_OPPONENT
-    assert gate_result.metadata["opponent"] == RANDOM_V1_OPPONENT
+    assert gate_result.metadata.opponent == RANDOM_V1_OPPONENT
     assert len(gate_result.outcomes) == 4
     pipeline_record = json.loads((run_directory / "pipeline-000000004.json").read_text())
     assert pipeline_record["games"] == 4

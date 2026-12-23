@@ -40,7 +40,6 @@ from .env_client import (
     BODY_SLOTS,
     END_GAME_FINISHED,
     END_LEARNER_ELIMINATED,
-    OBSERVATION_DIMENSIONS,
     SCHEDULE_ROTATE,
     EnvClient,
     Episode,
@@ -49,6 +48,7 @@ from .env_client import (
     StepResult,
 )
 from .evaluation_context import evaluation_context
+from .evaluation_metadata import EvaluationMetadata, EvaluationResultError, EvaluationSettings
 from .model import (
     ObservationBatch,
     PolicyOutput,
@@ -218,12 +218,20 @@ class EvaluationResult:
     # One terminal result for every requested (scenario seed, learner seat).
     outcomes: tuple[EvaluationOutcome, ...]
     # Go contract identities such as engine, schema, generator, and opponent.
-    metadata: Mapping[str, object]
+    metadata: EvaluationMetadata
     # Number of learner action batches the authoritative Go process rejected.
     rejected_actions: int
     # Where the run spent its time. The real runner always fills it; results
     # assembled by hand, such as gate-only test fixtures, may leave it None.
     timings: RunnerTimings | None = None
+
+    def __post_init__(self) -> None:
+        # Older substitute runners still pass Go-style dictionaries. Convert
+        # them once so every caller receives the same immutable record.
+        if isinstance(self.metadata, Mapping):
+            object.__setattr__(self, "metadata", EvaluationMetadata.from_mapping(self.metadata))
+        elif not isinstance(self.metadata, EvaluationMetadata):
+            raise EvaluationResultError("metadata must be an EvaluationMetadata record")
 
     @property
     def wins(self) -> int:
@@ -261,6 +269,13 @@ def evaluation_metadata(
     }
 
 
+def _require_count(name: str, value: object) -> None:
+    """Counts can be zero. Python also treats False as zero, so exclude booleans."""
+
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise EvaluationResultError(f"{name} must be a non-negative integer")
+
+
 def checked_evaluation_result(
     result: object,
     seeds: SeedRange,
@@ -279,32 +294,22 @@ def checked_evaluation_result(
     which gate rejected the evidence.
 
     ``expected_metadata`` covers only what Go reports. How Python chose the
-    actions is recorded separately under ``metadata["evaluation"]``, and its
-    evaluator must be ``evaluation_policy``: a result decided under other
-    rules is not evidence for this run.
+    actions is recorded separately in ``metadata.evaluation``. Its policy must
+    match the one requested for this run.
     """
 
     if not isinstance(result, EvaluationResult):
-        raise ValueError(f"{context} runner returned an invalid result type")
+        raise EvaluationResultError(f"{context} runner returned an invalid result type")
+    # One rejection is a valid count that fails the gate. A negative count
+    # means the report itself is invalid and cannot be scored.
+    _require_count(f"{context} rejected_actions", result.rejected_actions)
     outcomes = require_complete_results(result.outcomes, seeds, players)
-    for name, expected in expected_metadata.items():
-        if result.metadata.get(name) != expected:
-            raise ValueError(
-                f"{context} metadata {name!r} is {result.metadata.get(name)!r}, want {expected!r}"
-            )
-    engine = result.metadata.get("engine")
-    if not isinstance(engine, str) or not engine.strip():
-        raise ValueError(f"{context} metadata is missing the engine version")
-    if result.metadata.get("dimensions") != OBSERVATION_DIMENSIONS:
-        raise ValueError(
-            f"{context} metadata dimensions are "
-            f"{result.metadata.get('dimensions')!r}, want {OBSERVATION_DIMENSIONS!r}"
-        )
-    evaluation = result.metadata.get("evaluation")
-    recorded = evaluation.get("policy") if isinstance(evaluation, Mapping) else None
+    metadata = result.metadata
+    metadata.require_matches(expected_metadata, context=context)
+    recorded = metadata.evaluation.policy
     if recorded != evaluation_policy:
-        raise ValueError(f"{context} evaluator is {recorded!r}, want {evaluation_policy!r}")
-    return EvaluationResult(outcomes, dict(result.metadata), result.rejected_actions, result.timings)
+        raise EvaluationResultError(f"{context} evaluator is {recorded!r}, want {evaluation_policy!r}")
+    return EvaluationResult(outcomes, metadata, result.rejected_actions, result.timings)
 
 
 def validation_summary(outcomes: Sequence[EvaluationOutcome], players: int) -> dict[str, object]:
@@ -648,7 +653,9 @@ def require_finite_scores(flags: Sequence[bool]) -> None:
     broken model from being scored as if it had simply chosen not to launch.
     """
 
-    failed = [name for name, ok in zip(SCORE_FLAG_NAMES, flags) if not ok]
+    # Keep the name of each score group whose flag is False. With strict=True,
+    # zip raises an error if the decoder returns too few or too many flags.
+    failed = [name for name, ok in zip(SCORE_FLAG_NAMES, flags, strict=True) if not ok]
     if failed:
         raise ValueError(f"{EVALUATION_POLICY_V2} found non-finite policy output: {', '.join(failed)}")
 
@@ -823,20 +830,23 @@ def run_checked_matches(
     config = request.config
     # Held-out evaluation has already allocated its private copy before the claim.
     device = policy.device if isinstance(policy, EvaluationModel) else policy_device(policy)
-    result = runner(
-        policy,
-        command=command,
-        seeds=request.seeds,
-        opponent=request.opponent,
-        batch_size=request.batch_size,
-        players=config.players,
-        evaluation_policy=config.evaluation_policy,
-        device=device,
-        expected_metadata=request.expected_metadata(),
-        on_turn=on_turn,
-        on_game_end=on_game_end,
-        on_progress=on_progress,
-    )
+    try:
+        result = runner(
+            policy,
+            command=command,
+            seeds=request.seeds,
+            opponent=request.opponent,
+            batch_size=request.batch_size,
+            players=config.players,
+            evaluation_policy=config.evaluation_policy,
+            device=device,
+            expected_metadata=request.expected_metadata(),
+            on_turn=on_turn,
+            on_game_end=on_game_end,
+            on_progress=on_progress,
+        )
+    except EvaluationResultError as error:
+        raise EvaluationResultError(f"{request.context} {error}") from error
     # Rebuild even the nested seed list. A runner that edits its input must
     # never change the expectations used to check its returned games.
     return checked_evaluation_result(
@@ -1021,18 +1031,22 @@ def run_rotated_matches(
     with evaluation_context(device) as settings, EnvClient(command, players=players) as environment:
         # Create no more slots than the total number of games. The rotate
         # schedule in Go decides the exact seed and learner seat for each reset.
-        metadata = environment.create(
+        environment_metadata = environment.create(
             slot_count,
             (seeds.start, seeds.end),
             opponent,
             schedule=SCHEDULE_ROTATE,
         )
-        # Metadata describes the engine, observation schema, generator, and
-        # opponent that actually ran. Rejecting a mismatch prevents results
-        # from a different contract being attributed to this validation check.
-        for key, expected in (expected_metadata or {}).items():
-            if metadata.get(key) != expected:
-                raise ValueError(f"environment metadata {key!r} is {metadata.get(key)!r}, want {expected!r}")
+        # Capture Go's board settings and Python's decision settings while
+        # both are in effect, before the first game starts.
+        metadata = EvaluationMetadata.from_mapping(
+            environment_metadata,
+            evaluation=EvaluationSettings(
+                policy=evaluation_policy, effective_batch_size=slot_count, **settings
+            ),
+        )
+        if expected_metadata is not None:
+            metadata.require_matches(expected_metadata, context="environment")
 
         # Fill every available slot with its first scheduled game. Reset gives
         # Python the initial observation; it does not execute a game turn.
@@ -1084,17 +1098,6 @@ def run_rotated_matches(
         # seat appears exactly once and that every terminal outcome is valid.
         checked = require_complete_results(outcomes, seeds, players)
         rejected_actions = environment.error_count
-
-    # Go cannot know how Python chose its actions, so the evaluator, batch
-    # size and numeric settings are recorded beside Go's own contract fields.
-    # The settings were captured inside the evaluation context, before
-    # training's settings were restored.
-    metadata = dict(metadata)
-    metadata["evaluation"] = {
-        "policy": EVALUATION_POLICY_V2,
-        "effective_batch_size": slot_count,
-        **settings,
-    }
 
     # Leaving the with block has shut Go down, so elapsed now covers the
     # runner's whole lifetime. The final progress report always follows,
@@ -1207,6 +1210,34 @@ def _apply_results(
     return finished
 
 
+def _check_outcome_fields(outcome: object) -> tuple[int, int]:
+    """Validate one game and return its seed and seat for the coverage check."""
+
+    if not isinstance(outcome, EvaluationOutcome):
+        raise EvaluationResultError("invalid outcome type")
+    # False compares equal to seat 0 and True compares equal to a win.
+    # Reject both before checking coverage or adding up rewards.
+    for name in ("seed", "seat", "end_reason"):
+        value = getattr(outcome, name)
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise EvaluationResultError(f"{name} must be an integer")
+    _require_count("turns", outcome.turns)
+    _require_count("launches", outcome.launches)
+
+    reward = outcome.reward
+    if isinstance(reward, bool) or not isinstance(reward, (int, float)) or reward not in (-1, 0, 1):
+        raise EvaluationResultError(f"invalid terminal reward {reward}")
+    identity = (outcome.seed, outcome.seat)
+    if outcome.end_reason not in (END_GAME_FINISHED, END_LEARNER_ELIMINATED):
+        raise EvaluationResultError(f"invalid end reason {outcome.end_reason} for seed/seat {identity}")
+    # Go ends an eliminated learner's episode with a loss.
+    if outcome.end_reason == END_LEARNER_ELIMINATED and reward != -1:
+        raise EvaluationResultError(
+            f"eliminated learner has reward {reward}, want -1, for seed/seat {identity}"
+        )
+    return identity
+
+
 def require_complete_results(
     outcomes: Sequence[EvaluationOutcome], seeds: SeedRange, players: int
 ) -> tuple[EvaluationOutcome, ...]:
@@ -1228,45 +1259,33 @@ def require_complete_results(
     Go slots finish in a different order.
     """
 
+    if not isinstance(outcomes, Sequence):
+        raise EvaluationResultError("outcomes must be a sequence of games")
+
     # This set is the complete expected Cartesian product of seeds and seats.
     # For two seeds on a four-player map, for example, it contains eight
     # distinct identities.
     expected = {(seed, seat) for seed in range(seeds.start, seeds.end) for seat in range(players)}
-    actual: set[tuple[int, int]] = set()
+    actual: dict[tuple[int, int], EvaluationOutcome] = {}
     for outcome in outcomes:
-        identity = (outcome.seed, outcome.seat)
+        identity = _check_outcome_fields(outcome)
         # Check duplication first so the error explains that repeated result
         # directly instead of later describing only the game it displaced.
         if identity in actual:
-            raise ValueError(f"duplicate evaluation result for seed/seat {identity}")
+            raise EvaluationResultError(f"duplicate evaluation result for seed/seat {identity}")
         # A seed outside the selected range or a seat the map does not have
         # belongs to a different evaluation sample and must never affect this
         # score.
         if identity not in expected:
-            raise ValueError(f"unexpected evaluation result for seed/seat {identity}")
-        # Release statistics are binomial: win versus non-win. Restricting the
-        # original reward first prevents an arbitrary positive number from
-        # being silently counted as a legitimate win.
-        if outcome.reward not in (-1.0, 0.0, 1.0):
-            raise ValueError(f"invalid terminal reward {outcome.reward}")
-        # END_ONGOING (0) would mean the game had not ended, so its reward is
-        # not a result; any other value is not a known end reason at all.
-        if outcome.end_reason not in (END_GAME_FINISHED, END_LEARNER_ELIMINATED):
-            raise ValueError(f"invalid end reason {outcome.end_reason} for seed/seat {identity}")
-        # Go ends an eliminated learner's episode with -1. Any other reward
-        # there disagrees with how the game ended.
-        if outcome.end_reason == END_LEARNER_ELIMINATED and outcome.reward != -1.0:
-            raise ValueError(
-                f"eliminated learner has reward {outcome.reward}, want -1, for seed/seat {identity}"
-            )
-        actual.add(identity)
+            raise EvaluationResultError(f"unexpected evaluation result for seed/seat {identity}")
+        actual[identity] = outcome
     # Set subtraction finds every expected game that did not produce a result.
-    missing = sorted(expected - actual)
+    missing = sorted(expected - actual.keys())
     if missing:
-        raise ValueError(f"missing evaluation results: {missing}")
-    # Sorting makes serialized outcomes independent of the order in which
-    # concurrently running Go games happened to finish.
-    return tuple(sorted(outcomes, key=lambda outcome: (outcome.seed, outcome.seat)))
+        raise EvaluationResultError(f"missing evaluation results: {missing}")
+    # Return exactly the games we checked, in the same order regardless of
+    # which Go slot finished first. Never read a runner's collection twice.
+    return tuple(actual[identity] for identity in sorted(actual))
 
 
 def pipeline_gate(

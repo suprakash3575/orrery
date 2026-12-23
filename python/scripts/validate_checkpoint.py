@@ -157,7 +157,7 @@ def validate_checkpoint(
         context="checkpoint validation report",
     )
     result = run_checked_matches(policy, request, command=command, runner=runner)
-    evaluation = result.metadata["evaluation"]
+    evaluation = result.metadata.evaluation
     decision = EvaluationRequirements.release(config).assess_readiness(result)
     # "eliminated" is a subset of "losses": games where the learner was wiped
     # out before the game itself ended, as opposed to losing on ships.
@@ -181,7 +181,7 @@ def validate_checkpoint(
         "environment_steps": state.environment_steps,
         "seed_range": [seed_range.start, seed_range.end],
         "opponent": config.release_opponent,
-        "metadata": result.metadata,
+        "metadata": result.metadata.to_dict(),
         "wins": decision.wins,
         "losses": decision.losses,
         "draws": decision.draws,
@@ -212,8 +212,8 @@ def validate_checkpoint(
         f"- Reusable seeds: [{seed_range.start:,}, {seed_range.end:,}), every seat",
         # The device and evaluator that decided the moves. Reports from
         # different devices are separate evidence, not exact replays.
-        f"- Evaluator: `{evaluation['policy']}` on {evaluation['device']}"
-        + (f" ({evaluation['device_name']})" if "device_name" in evaluation else ""),
+        f"- Evaluator: `{evaluation.policy}` on {evaluation.device}"
+        + (f" ({evaluation.device_name})" if evaluation.device_name is not None else ""),
         f"- Opponent: `{config.release_opponent}`",
         "",
         f"**Results:** {decision.wins} wins, {decision.losses} losses, {decision.draws} draws in {len(result.outcomes)} games ({report['win_rate']:.1%} win rate).",

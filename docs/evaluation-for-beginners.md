@@ -85,7 +85,7 @@ one function hand another function to a caller to run later.
 | --- | --- | --- |
 | [`loader(...)`](../python/orrery/evaluate.py#L133) | [`load_archived_candidate`](../python/orrery/evaluate.py#L254) | `ArchivedCandidate` |
 | [`play(claim)`](../python/orrery/evaluation_pool.py#L230) | [`_run_claimed_matches`](../python/orrery/evaluate.py#L211) | `_ClaimedMatches` containing the pool snapshot and checked results |
-| [`runner(...)`](../python/orrery/evaluator.py#L826) | [`run_rotated_matches`](../python/orrery/evaluator.py#L889) | `EvaluationResult` containing all games |
+| [`runner(...)`](../python/orrery/evaluator.py#L834) | [`run_rotated_matches`](../python/orrery/evaluator.py#L899) | `EvaluationResult` containing all games |
 
 **How does execution get back from `evaluation_pool.py` to `evaluate.py`?**
 Look for `play=partial(...)` in `run_held_out_evaluation`. Python's
@@ -100,17 +100,17 @@ normally `runs/evaluation-pools-v1.json`.
 
 ## Step 4 · Start the games in evaluator.py
 
-Start in [run_checked_matches](../python/orrery/evaluator.py#L811).
+Start in [run_checked_matches](../python/orrery/evaluator.py#L818).
 Each caller supplies a `MatchRequest` describing the boards, opponent,
 batch size and run configuration. The helper reads the player count and
 evaluation policy from that configuration. It passes the expected Go
 settings to the runner, then waits for the completed games.
 
-Follow the default runner to [run_rotated_matches](../python/orrery/evaluator.py#L889).
+Follow the default runner to [run_rotated_matches](../python/orrery/evaluator.py#L899).
 The final test hands it an already prepared `EvaluationModel`. The runner
 checks the device and policy name and reuses the copy. Training can pass
 a live model instead. In that case the runner calls
-[prepare_evaluation_model](../python/orrery/evaluator.py#L862) itself.
+[prepare_evaluation_model](../python/orrery/evaluator.py#L872) itself.
 
 ```mermaid
 flowchart TD
@@ -120,14 +120,15 @@ flowchart TD
     D["prepare_evaluation_model()<br/>Make a private copy"]
     E["Enter evaluation_context() and open EnvClient"]
     F["create() requests the rotate schedule"]
-    G{"Go settings match evaluation_metadata()?"}
+    M["EvaluationMetadata.from_mapping()<br/>Record Go and Python settings"]
+    G{"Does require_matches() confirm<br/>the requested settings?"}
     H["Stop before playing"]
     I["reset() starts the first games<br/>Fill active and set counters to zero"]
     J["Continue at step 5"]
     A --> B
     B -->|Yes| C --> E
     B -->|No| D --> E
-    E --> F --> G
+    E --> F --> M --> G
     G -->|No| H
     G -->|Yes| I --> J
 ```
@@ -142,6 +143,18 @@ The batch size limits how many games run together.
 `create` requests the opponent, seed range and `rotate` schedule. Python checks
 the returned settings against the request before calling `reset` to start
 games. [Go's scheduler](../mlenv/env.go) assigns the seats in order.
+
+[EvaluationMetadata](../python/orrery/evaluation_metadata.py) holds the
+settings needed to replay the games. Its `evaluation` field holds an
+`EvaluationSettings` object with the policy, device and other details
+about how Python chose moves. Both objects are **frozen**, so their fields
+cannot be reassigned after creation.
+
+For example, the runner receives the seed range as a list, `[40, 42]`.
+It stores the two numbers as a **tuple**, `(40, 42)`, whose entries cannot
+be changed. If the runner reuses the list for another batch, the first
+result still identifies seeds 40 and 41. When a report needs the range,
+`to_dict()` creates a fresh list for JSON.
 
 | Assignment | Seed | Learner seat | When it starts |
 | ---: | ---: | ---: | --- |
@@ -160,9 +173,9 @@ restores the prior settings when the runner leaves the context, even on error.
 
 ## Step 5 · Choose moves for one turn
 
-At [while active](../python/orrery/evaluator.py#L1046), `active` holds the
-games currently running. Follow [the call to _decide_packed](../python/orrery/evaluator.py#L669)
-into [decode_evaluation_targets](../python/orrery/evaluator.py#L515).
+At [while active](../python/orrery/evaluator.py#L1060), `active` holds the
+games currently running. Follow [the call to _decide_packed](../python/orrery/evaluator.py#L676)
+into [decode_evaluation_targets](../python/orrery/evaluator.py#L520).
 The first diamond describes the decision for each planet or comet.
 Python calculates all those decisions together.
 
@@ -237,7 +250,8 @@ source gets its own decision, so several fleets can launch in one turn.
 Before sending the row, Python checks the observations and rejects invalid
 numbers such as infinity or `NaN` (an undefined number) in launchable
 sources' launch scores, their legal target scores and active games' values.
-This catches a broken score even if the comparison would silently skip a move.
+`require_finite_scores` expects exactly three checks, one for each group.
+If the decoder sends only two, Python stops before sending any moves to Go.
 
 ### Go advances the game
 
@@ -272,7 +286,7 @@ refill. A capture on the last turn is visible in that second record.
 
 ## Step 6 · Repeat a turn, start another game or finish
 
-Back in [run_rotated_matches](../python/orrery/evaluator.py#L1046), one
+Back in [run_rotated_matches](../python/orrery/evaluator.py#L1060), one
 call to `step_packed` can return several results. The inner loop reads
 each result. The outer loop decides whether another turn is needed.
 
@@ -316,7 +330,7 @@ flowchart TD
     A["run_rotated_matches() calls require_complete_results()<br/>Check every seed and seat, then sort"]
     B["Return EvaluationResult<br/>with outcomes, settings, rejected actions and timings"]
     C["evaluator.py — run_checked_matches()<br/>calls checked_evaluation_result()"]
-    D{"Complete outcomes and<br/>expected settings?"}
+    D{"Valid games, complete coverage,<br/>valid counts and expected settings?"}
     E["Stop without an official score<br/>Pool remains spent-incomplete"]
     F["Back in _run_claimed_matches()<br/>Return _ClaimedMatches with the checked result"]
     G["run_with_claimed_evaluation_pool() returns claim and matches<br/>Resume run_held_out_evaluation() at step 8"]
@@ -326,8 +340,8 @@ flowchart TD
     D -->|Yes| F --> G
 ```
 
-Why check twice? [require_complete_results](../python/orrery/evaluator.py#L1210)
-protects the runner's own output. [checked_evaluation_result](../python/orrery/evaluator.py#L264)
+Why check twice? [require_complete_results](../python/orrery/evaluator.py#L1241)
+protects the runner's own output. [checked_evaluation_result](../python/orrery/evaluator.py#L279)
 checks the games again against settings rebuilt from the original request.
 For example, if a substitute runner changes its copy of the opponent to
 `idle-v1`, the request still says `heuristic-v2`. The mismatch stops the
@@ -348,12 +362,22 @@ Here is one possible set of outcomes for our four assignments.
 | 41 | 0 | +1 | 60 | 3 |
 | 41 | 1 | −1 | 40 | 1 |
 
-`require_complete_results` checks each identity, reward and end reason,
-then sorts by seed and seat. Four rows alone would be insufficient. A second
-`(40, 0)` could hide a missing `(41, 1)`. The caller's
-`checked_evaluation_result` also checks the agreed communication format,
-observation layout and dimensions, generator, opponent, schedule, seed
-range and evaluation policy. It requires a recorded engine version.
+1. `_check_outcome_fields` checks one game. In Python, `False` compares
+   equal to 0 and `True` compares equal to 1. Without a type check, a
+   seat of `False` and a reward of `True` could count as a win from seat 0.
+   The check also rejects negative turns or launches and checks how the game ended.
+2. `require_complete_results` uses each checked seed and seat to find missing
+   or repeated games. A second `(40, 0)` could hide a missing `(41, 1)` even
+   with four rows. It returns the games sorted by seed and seat.
+3. `checked_evaluation_result` checks the rejected action count and calls
+   `require_complete_results` again. It uses `metadata.require_matches()`
+   to compare the settings with the original request, then checks the
+   evaluation policy. The checked result keeps the same frozen settings
+   that the runner recorded in step 4.
+
+**A bad count and a failed test have different outcomes.** If Go rejected
+one action, the count is valid and the model fails at step 8. A count of
+−1 is impossible. Python stops at step 7 and leaves the pool `spent-incomplete`.
 
 `validation_summary` makes it easier to see what the overall score hides.
 
@@ -393,7 +417,7 @@ flowchart TD
     J -->|No| L
 ```
 
-Follow [EvaluationRequirements.assess_readiness](../python/orrery/evaluator.py#L1475) for
+Follow [EvaluationRequirements.assess_readiness](../python/orrery/evaluator.py#L1494) for
 the decision and [_evaluation_evidence](../python/orrery/evaluate.py#L386)
 for the saved fields. The decision keeps the same requirements object
 created in step 2. The report reads the targets from that object, so
