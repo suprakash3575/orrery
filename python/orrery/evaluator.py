@@ -12,10 +12,10 @@ The module has five separate responsibilities:
 2. ``run_rotated_matches`` sends those actions to Go until every game finishes.
    An optional ``on_turn`` callback lets diagnostics observe each decision
    without changing how the games are played.
-3. Shared metadata helpers verify the same Go contract for every scoring path.
+3. ``run_checked_matches`` runs each caller's chosen games and checks the results.
 4. ``pipeline_gate`` applies the small early-learning pass/fail check.
-5. ``release_readiness_gate`` applies the stronger statistical check used
-   before a checkpoint can become a final-evaluation candidate.
+5. ``EvaluationRequirements.assess_readiness`` applies the statistical checks for
+   release readiness and final evaluation.
 
 None of these functions trains the model. They read fixed weights, play games,
 and summarize evidence about those weights.
@@ -28,7 +28,8 @@ import math
 import statistics
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
+from typing import Protocol, Self
 
 import numpy as np
 import torch
@@ -39,14 +40,15 @@ from .env_client import (
     BODY_SLOTS,
     END_GAME_FINISHED,
     END_LEARNER_ELIMINATED,
-    OBSERVATION_DIMENSIONS,
     SCHEDULE_ROTATE,
     EnvClient,
     Episode,
     Observation,
     SlotAction,
+    StepResult,
 )
 from .evaluation_context import evaluation_context
+from .evaluation_metadata import EvaluationMetadata, EvaluationResultError, EvaluationSettings
 from .model import (
     ObservationBatch,
     PolicyOutput,
@@ -68,7 +70,7 @@ EVALUATION_POLICY_V2 = "eval-policy-v2"
 # Release readiness uses 500 validation boards, and the rotate schedule plays
 # every board from each seat. On a two-player map that produces 500 * 2 =
 # 1,000 games. These two counts are release_readiness_gate's two-player
-# defaults; every caller passes its own config's values instead.
+# defaults. Configured runs use EvaluationRequirements.release or .held_out.
 RELEASE_READINESS_GAMES = 1_000
 # Draws and losses are non-wins, so 900 means a measured win rate of at least 90%.
 RELEASE_READINESS_WINS = 900
@@ -216,12 +218,20 @@ class EvaluationResult:
     # One terminal result for every requested (scenario seed, learner seat).
     outcomes: tuple[EvaluationOutcome, ...]
     # Go contract identities such as engine, schema, generator, and opponent.
-    metadata: Mapping[str, object]
+    metadata: EvaluationMetadata
     # Number of learner action batches the authoritative Go process rejected.
     rejected_actions: int
     # Where the run spent its time. The real runner always fills it; results
     # assembled by hand, such as gate-only test fixtures, may leave it None.
     timings: RunnerTimings | None = None
+
+    def __post_init__(self) -> None:
+        # Older substitute runners still pass Go-style dictionaries. Convert
+        # them once so every caller receives the same immutable record.
+        if isinstance(self.metadata, Mapping):
+            object.__setattr__(self, "metadata", EvaluationMetadata.from_mapping(self.metadata))
+        elif not isinstance(self.metadata, EvaluationMetadata):
+            raise EvaluationResultError("metadata must be an EvaluationMetadata record")
 
     @property
     def wins(self) -> int:
@@ -259,6 +269,13 @@ def evaluation_metadata(
     }
 
 
+def _require_count(name: str, value: object) -> None:
+    """Counts can be zero. Python also treats False as zero, so exclude booleans."""
+
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise EvaluationResultError(f"{name} must be a non-negative integer")
+
+
 def checked_evaluation_result(
     result: object,
     seeds: SeedRange,
@@ -277,32 +294,22 @@ def checked_evaluation_result(
     which gate rejected the evidence.
 
     ``expected_metadata`` covers only what Go reports. How Python chose the
-    actions is recorded separately under ``metadata["evaluation"]``, and its
-    evaluator must be ``evaluation_policy``: a result decided under other
-    rules is not evidence for this run.
+    actions is recorded separately in ``metadata.evaluation``. Its policy must
+    match the one requested for this run.
     """
 
     if not isinstance(result, EvaluationResult):
-        raise ValueError(f"{context} runner returned an invalid result type")
+        raise EvaluationResultError(f"{context} runner returned an invalid result type")
+    # One rejection is a valid count that fails the gate. A negative count
+    # means the report itself is invalid and cannot be scored.
+    _require_count(f"{context} rejected_actions", result.rejected_actions)
     outcomes = require_complete_results(result.outcomes, seeds, players)
-    for name, expected in expected_metadata.items():
-        if result.metadata.get(name) != expected:
-            raise ValueError(
-                f"{context} metadata {name!r} is {result.metadata.get(name)!r}, want {expected!r}"
-            )
-    engine = result.metadata.get("engine")
-    if not isinstance(engine, str) or not engine.strip():
-        raise ValueError(f"{context} metadata is missing the engine version")
-    if result.metadata.get("dimensions") != OBSERVATION_DIMENSIONS:
-        raise ValueError(
-            f"{context} metadata dimensions are "
-            f"{result.metadata.get('dimensions')!r}, want {OBSERVATION_DIMENSIONS!r}"
-        )
-    evaluation = result.metadata.get("evaluation")
-    recorded = evaluation.get("policy") if isinstance(evaluation, Mapping) else None
+    metadata = result.metadata
+    metadata.require_matches(expected_metadata, context=context)
+    recorded = metadata.evaluation.policy
     if recorded != evaluation_policy:
-        raise ValueError(f"{context} evaluator is {recorded!r}, want {evaluation_policy!r}")
-    return EvaluationResult(outcomes, dict(result.metadata), result.rejected_actions, result.timings)
+        raise EvaluationResultError(f"{context} evaluator is {recorded!r}, want {evaluation_policy!r}")
+    return EvaluationResult(outcomes, metadata, result.rejected_actions, result.timings)
 
 
 def validation_summary(outcomes: Sequence[EvaluationOutcome], players: int) -> dict[str, object]:
@@ -347,7 +354,7 @@ def validation_summary(outcomes: Sequence[EvaluationOutcome], players: int) -> d
     return {
         "games": len(outcomes),
         # A positive reward is a win, a negative one a loss, and exactly zero
-        # a draw (a tie for first), as in release_readiness_gate.
+        # a draw (a tie for first), as in EvaluationRequirements.assess_readiness.
         "results": {
             "wins": wins,
             "losses": sum(outcome.reward < 0 for outcome in outcomes),
@@ -483,7 +490,9 @@ class ReleaseReadinessResult:
     can still explain what actually happened.
     """
 
-    # True only when every release-readiness requirement below succeeds.
+    # Keep the exact rules used for this decision so reports cannot drift from the score.
+    requirements: EvaluationRequirements
+    # True only when every release-readiness requirement succeeds.
     passed: bool
     # Number of terminal outcomes actually supplied to the decision.
     games: int
@@ -557,29 +566,75 @@ def decode_evaluation_targets(
     # Stage 2: best legal target for every source, [games, 44].
     # Illegal targets become -inf so they can never be the maximum, however
     # high the model scored them.
+
+    # Takes output.target_logits ([games, 44, 44]) and overwrites every illegal
+    # target (~target_mask) with -inf so an illegal move can never win.
     scores = output.target_logits.masked_fill(~target_mask, float("-inf"))
+
+    # Finds the highest target score along the target dimension (dim=-1) for
+    # every (game, source_slot) pair.
+    # keepdim=True keeps the shape [games, 44, 1] so it can cleanly broadcast
+    # against [games, 44, 44] in the next step.
     best = scores.amax(dim=-1, keepdim=True)
+
     # Every legal target whose score equals the maximum is a candidate. Exact
     # equality is intended: the rule breaks only exact ties by body ID.
     candidates = target_mask & (scores == best)
+
     # Among the candidates, choose the lowest physical body ID. Each source
     # row sees the same per-target body IDs, so they are broadcast across the
     # source dimension; non-candidates get the largest int64 so argmin never
     # picks them. A source with no candidate (no legal target) gets slot 0
     # here, but stage 3 discards it because such a source cannot launch.
+
+    # Prepares the physical body IDs for tie-breaking:
+    # Casts slot_body_id ([games, 44]) to 64-bit integers (torch.long).
+    # .unsqueeze(1) inserts a source dimension to make it [games, 1, 44].
+    # .expand_as(candidates) broadcasts it across all 44 source rows without
+    # copying memory, yielding shape [games, 44, 44].
     body_ids = slot_body_id.to(dtype=torch.long).unsqueeze(1).expand_as(candidates)
+
+    # Fetches the maximum possible 64-bit signed integer (9223372036854775807)
+    # to act as a sentinel value.
     largest = torch.iinfo(torch.long).max
+
+    # Replaces the physical body ID of every non-candidate target (~candidates) with largest.
+    # Calls .argmin(dim=-1) along the target dimension (0..43), picking the
+    # slot index ([games, 44]) whose candidate has the lowest physical body_id.
+    # This is done because .argmin() simply looks for the smallest number in a row,
+    # replacing all invalid targets with the largest possible
+    # integer (9,223,372,036,854,775,807) guarantees they will lose against any
+    # real candidate's body_id
     target = body_ids.masked_fill(~candidates, largest).argmin(dim=-1)
 
     # Stage 3: pack both decisions into the protocol's one-integer-per-slot
     # form: the target slot when launching, -1 otherwise.
+    # Produces the final [games, 44] int64 action tensor:
+    # Where launch is True, keeps the winning target slot index (0..43).
+    # Where launch is False, fills in -1 ("do not launch").
     packed = torch.where(launch, target, torch.full_like(target, -1))
 
     # Stage 4: finiteness flags over the scores that matter on active rows.
     # A score that cannot affect a decision (padding row, non-launchable
     # source, illegal target) is not checked.
+
+    # checked_sources ([games, 44]): For each game (games), each of the 44 body
+    # slots makes one binary choice: "Should I launch or not?"
+    # That requires 1 score (launch_logits) per source body, giving a 2D shape of [games, 44].
     checked_sources = launchable & active_rows.unsqueeze(1)
+
+    # checked_targets ([games, 44, 44]): If a source body does launch,
+    # it has to choose which of the 44 body slots to send its units to.
+    # Every one of the 44 source slots evaluates all 44 possible target slots (target_logits),
+    # giving a 3D pairwise grid of [games, source_slot, target_slot] = [games, 44, 44].
     checked_targets = target_mask & checked_sources.unsqueeze(2)
+
+    # 1. Launch logits check: True if every launch_logit is finite (not NaN/Inf)
+    # OR the source wasn't checked (~checked_sources).
+    # 2. Target logits check: True if every target_logit is finite OR
+    # the target wasn't checked (~checked_targets).
+    # 3. Value head check: True if every value estimate in output.values is finite OR
+    # the row is a padding row (~active_rows).
     flags = torch.stack(
         (
             torch.isfinite(output.launch_logits).logical_or(~checked_sources).all(),
@@ -598,7 +653,9 @@ def require_finite_scores(flags: Sequence[bool]) -> None:
     broken model from being scored as if it had simply chosen not to launch.
     """
 
-    failed = [name for name, ok in zip(SCORE_FLAG_NAMES, flags) if not ok]
+    # Keep the name of each score group whose flag is False. With strict=True,
+    # zip raises an error if the decoder returns too few or too many flags.
+    failed = [name for name, ok in zip(SCORE_FLAG_NAMES, flags, strict=True) if not ok]
     if failed:
         raise ValueError(f"{EVALUATION_POLICY_V2} found non-finite policy output: {', '.join(failed)}")
 
@@ -637,12 +694,21 @@ def _decide_packed(
     # lowest active game's observation, so the row is valid model input; its
     # output is ignored and its scores are never checked.
     filler = active[min(active)]
+
+    # Creates a list of length slot_count. If a slot is currently running,
+    # it puts that slot's Episode at index slot;
+    # if the slot is empty, it inserts the filler episode so the tensor shapes and values remain valid.
     rows = [active.get(slot, filler) for slot in range(slot_count)]
     observations = [episode.observation for episode in rows]
     batch = ObservationBatch.from_observations(observations, device=device)
-    slot_body_id = torch.from_numpy(np.stack([observation.slot_body_id for observation in observations])).to(
-        device
-    )
+
+    # Stacks each observation's slot_body_id NumPy array into a single 2D array,
+    # converts it to a PyTorch tensor, and moves it to device
+    np_slot_body_ids = np.stack([observation.slot_body_id for observation in observations])
+    slot_body_id = torch.from_numpy(np_slot_body_ids).to(device)
+
+    # Builds a 1D boolean mask on device (e.g., [True, False, True, ...])
+    # marking which rows belong to real active games (True) versus dummy filler padding (False).
     active_rows = torch.tensor(
         [slot in active for slot in range(slot_count)], dtype=torch.bool, device=device
     )
@@ -650,12 +716,20 @@ def _decide_packed(
     # Stage 2 and 3: score and decode without building a backward graph and
     # without mixed precision. run_policy_for_collection leaves its input
     # checks as device flags instead of reading them back to Python.
+
+    # torch.inference_mode(): Disables autograd tracking and
+    # view-tracking overhead—faster and lighter than torch.no_grad()
+    # torch.autocast(..., enabled=False): Forces full 32-bit floating-point (fp32) math even
+    # if an outer scope enabled mixed precision (fp16/bf16), preventing precision drift.
     with torch.inference_mode(), torch.autocast(device_type=device.type, enabled=False):
         output = run_policy_for_collection(policy, batch)
         packed, score_flags = decode_evaluation_targets(output, batch, slot_body_id, active_rows)
         flags = torch.cat((policy_validation_flags(batch), score_flags))
         # Stage 4: the turn's only required GPU-to-CPU copy. Packed targets
         # fill the first slot_count * 44 values; the flags follow as 1 or 0.
+
+        # .reshape(-1) flattens that 2D grid into a 1D list of slot_count * 44 integers
+        # so it can be joined end-to-end with the 1D flags tensor.
         payload = torch.cat((packed.reshape(-1), flags.to(packed.dtype))).cpu().tolist()
 
     action_count = slot_count * BODY_SLOTS
@@ -691,6 +765,100 @@ class EvaluationModel:
     evaluation_policy: str
 
 
+class EvaluationRunner(Protocol):
+    """Arguments shared by the real match runner and its test replacements."""
+
+    def __call__(
+        self,
+        policy: nn.Module | EvaluationModel,
+        /,
+        *,
+        command: Sequence[str],
+        seeds: SeedRange,
+        opponent: str,
+        batch_size: int,
+        players: int,
+        evaluation_policy: str,
+        device: torch.device | str,
+        expected_metadata: Mapping[str, object] | None = ...,
+        on_turn: Callable[[TurnRecord], None] | None = ...,
+        on_game_end: Callable[[GameEndRecord], None] | None = ...,
+        on_progress: Callable[[ValidationProgress], None] | None = ...,
+    ) -> EvaluationResult: ...
+
+
+def validate_evaluation_batch_size(batch_size: int) -> None:
+    """Also callable before a protected claim supplies the actual seed range."""
+
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+        raise ValueError("batch_size must be a positive integer")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MatchRequest:
+    """The caller chooses the boards and opponent allowed for this evaluation."""
+
+    config: RunConfig
+    seeds: SeedRange
+    opponent: str
+    # Maximum simultaneous games. Each seed still plays from every seat.
+    batch_size: int
+    # Identify the calling phase in errors, e.g. "pipeline validation".
+    context: str
+
+    def __post_init__(self) -> None:
+        validate_evaluation_batch_size(self.batch_size)
+        if not isinstance(self.opponent, str) or not self.opponent.strip():
+            raise ValueError("opponent must be a nonempty string")
+
+    def expected_metadata(self) -> dict[str, object]:
+        return evaluation_metadata(self.config, self.seeds, self.opponent)
+
+
+def run_checked_matches(
+    policy: nn.Module | EvaluationModel,
+    request: MatchRequest,
+    *,
+    command: Sequence[str],
+    runner: EvaluationRunner,
+    on_turn: Callable[[TurnRecord], None] | None = None,
+    on_game_end: Callable[[GameEndRecord], None] | None = None,
+    on_progress: Callable[[ValidationProgress], None] | None = None,
+) -> EvaluationResult:
+    """Play the requested games and verify coverage and settings before scoring."""
+
+    config = request.config
+    # Held-out evaluation has already allocated its private copy before the claim.
+    device = policy.device if isinstance(policy, EvaluationModel) else policy_device(policy)
+    try:
+        result = runner(
+            policy,
+            command=command,
+            seeds=request.seeds,
+            opponent=request.opponent,
+            batch_size=request.batch_size,
+            players=config.players,
+            evaluation_policy=config.evaluation_policy,
+            device=device,
+            expected_metadata=request.expected_metadata(),
+            on_turn=on_turn,
+            on_game_end=on_game_end,
+            on_progress=on_progress,
+        )
+    except EvaluationResultError as error:
+        raise EvaluationResultError(f"{request.context} {error}") from error
+    # Rebuild even the nested seed list. A runner that edits its input must
+    # never change the expectations used to check its returned games.
+    return checked_evaluation_result(
+        result,
+        request.seeds,
+        request.expected_metadata(),
+        players=config.players,
+        evaluation_policy=config.evaluation_policy,
+        context=request.context,
+    )
+
+
 def _same_device(actual: torch.device, requested: torch.device) -> bool:
     """True when ``actual`` is ``requested``.
 
@@ -722,6 +890,7 @@ def prepare_evaluation_model(
         raise ValueError(f"policy is on {actual}, but evaluation was requested on {requested}")
     if any(parameter.dtype != torch.float32 for parameter in policy.parameters()):
         raise ValueError(f"{EVALUATION_POLICY_V2} requires float32 policy parameters")
+
     model = copy.deepcopy(policy).eval()
     require_evaluation_mode(model, EVALUATION_POLICY_V2)
     return EvaluationModel(model, actual, evaluation_policy)
@@ -806,8 +975,7 @@ def run_rotated_matches(
     # Each seed creates one game per seat because the learner must occupy
     # every seat on the map.
     game_count = (seeds.end - seeds.start) * players
-    if batch_size <= 0:
-        raise ValueError("batch_size must be positive")
+    validate_evaluation_batch_size(batch_size)
     # Timing starts before the model copy is made, so elapsed covers the
     # runner's whole lifetime: preparing the model, Go startup and shutdown.
     # The two phase totals grow only around their own calls below.
@@ -826,17 +994,16 @@ def run_rotated_matches(
     else:
         prepared = prepare_evaluation_model(policy, evaluation_policy, device)
     model, device = prepared.model, prepared.device
+
     # Chosen once: the number of Go slots and of batch rows for every turn.
     slot_count = min(batch_size, game_count)
     outcomes: list[EvaluationOutcome] = []
+
     # Active games are indexed by reusable environment slot. A value changes
     # from Episode to StepResult as that game advances, but both carry the same
     # seed, seat, observation, and environment ID fields needed here.
     active: dict[int, Episode] = {}
-    # Completed turns for the game in each active slot. Episode itself carries
-    # no turn number, so a fresh reset starts at 0 and each StepResult supplies
-    # the count for the following decision. Only TurnRecord uses this.
-    turns: dict[int, int] = {}
+
     # Launch actions sent so far by the game in each active slot. A reset
     # starts the slot's count at 0; the count is copied into the outcome when
     # the game ends.
@@ -864,28 +1031,29 @@ def run_rotated_matches(
     with evaluation_context(device) as settings, EnvClient(command, players=players) as environment:
         # Create no more slots than the total number of games. The rotate
         # schedule in Go decides the exact seed and learner seat for each reset.
-        metadata = environment.create(
+        environment_metadata = environment.create(
             slot_count,
             (seeds.start, seeds.end),
             opponent,
             schedule=SCHEDULE_ROTATE,
         )
-        # Metadata describes the engine, observation schema, generator, and
-        # opponent that actually ran. Rejecting a mismatch prevents results
-        # from a different contract being attributed to this validation check.
-        for key, expected in (expected_metadata or {}).items():
-            if metadata.get(key) != expected:
-                raise ValueError(f"environment metadata {key!r} is {metadata.get(key)!r}, want {expected!r}")
+        # Capture Go's board settings and Python's decision settings while
+        # both are in effect, before the first game starts.
+        metadata = EvaluationMetadata.from_mapping(
+            environment_metadata,
+            evaluation=EvaluationSettings(
+                policy=evaluation_policy, effective_batch_size=slot_count, **settings
+            ),
+        )
+        if expected_metadata is not None:
+            metadata.require_matches(expected_metadata, context="environment")
 
         # Fill every available slot with its first scheduled game. Reset gives
         # Python the initial observation; it does not execute a game turn.
         phase_started = clock()
         first_episodes = environment.reset(range(slot_count))
         environment_seconds += clock() - phase_started
-        for episode in first_episodes:
-            active[episode.env_id] = episode
-            turns[episode.env_id] = 0
-            launches[episode.env_id] = 0
+        _start_games(active, launches, first_episodes)
 
         # Each pass advances every active game by one turn. Games finish at
         # different times, so completed slots are refilled below as needed.
@@ -898,81 +1066,15 @@ def run_rotated_matches(
             # terminal turn is included in that game's total.
             for env_id, row in decisions.targets.items():
                 launches[env_id] += sum(target >= 0 for target in row)
-            # Let a diagnostic observe each decision before the turn advances.
-            # The records are built from the same decisions sent to Go below,
-            # so observing never changes what is played. Values are copied
-            # here, outside the decide timer, and read by slot row: row i is
-            # slot i even when lower slots have gone idle.
+            # Observe the chosen moves before Go advances the boards.
             if on_turn is not None:
-                values = decisions.values.cpu().tolist()
-                for env_id, row in decisions.targets.items():
-                    episode = active[env_id]
-                    on_turn(
-                        TurnRecord(
-                            env_id=env_id,
-                            seed=episode.seed,
-                            seat=episode.seat,
-                            turn=turns[env_id],
-                            observation=episode.observation,
-                            value=values[env_id],
-                            actions=tuple(
-                                SlotAction(launch=True, target=target) if target >= 0 else SlotAction()
-                                for target in row
-                            ),
-                        )
-                    )
+                _report_turns(active, decisions, on_turn)
+
             # Ask Go to advance all of those games by one complete turn.
             phase_started = clock()
             results = environment.step_packed(decisions.targets)
             environment_seconds += clock() - phase_started
-            finished: list[int] = []
-            for result in results:
-                # Every response must belong to a slot that was just stepped.
-                # A foreign ID would mean Python and Go disagree about the
-                # batch lifecycle, so the result cannot be trusted.
-                if result.env_id not in active:
-                    raise ValueError(f"unexpected environment result {result.env_id}")
-                # Validation requires natural game completion. An externally
-                # truncated game has no final win/draw/loss result to score.
-                if result.truncated:
-                    raise ValueError(f"validation game {result.env_id} was truncated")
-                if result.terminated:
-                    # Retain the replay identity, terminal reward, and end
-                    # reason, then mark this reusable slot as available for
-                    # another scheduled game. A diagnostic sees the final board
-                    # first: it exists only in this result, and the slot's
-                    # observation is replaced as soon as the slot is refilled.
-                    if on_game_end is not None:
-                        on_game_end(
-                            GameEndRecord(
-                                env_id=result.env_id,
-                                seed=result.seed,
-                                seat=result.seat,
-                                turn=result.turn,
-                                observation=result.observation,
-                                reward=result.reward,
-                                end_reason=result.end_reason,
-                            )
-                        )
-                    outcomes.append(
-                        EvaluationOutcome(
-                            result.seed,
-                            result.seat,
-                            result.reward,
-                            result.turn,
-                            result.end_reason,
-                            launches[result.env_id],
-                        )
-                    )
-                    del active[result.env_id]
-                    del turns[result.env_id]
-                    del launches[result.env_id]
-                    finished.append(result.env_id)
-                else:
-                    # An unfinished StepResult contains the next observation
-                    # from which the evaluator chooses the following action.
-                    active[result.env_id] = result
-                    turns[result.env_id] = result.turn
+            finished = _apply_results(results, active, launches, outcomes, on_game_end)
 
             # Refill only the slots needed to reach the exact requested sample.
             # Near the end there may be more free slots than unstarted games.
@@ -982,10 +1084,7 @@ def run_rotated_matches(
                 phase_started = clock()
                 refilled = environment.reset(reset_ids)
                 environment_seconds += clock() - phase_started
-                for episode in refilled:
-                    active[episode.env_id] = episode
-                    turns[episode.env_id] = 0
-                    launches[episode.env_id] = 0
+                _start_games(active, launches, refilled)
 
             # Report at most once per interval while games are still running.
             # The final report is sent after shutdown, below.
@@ -999,17 +1098,6 @@ def run_rotated_matches(
         # seat appears exactly once and that every terminal outcome is valid.
         checked = require_complete_results(outcomes, seeds, players)
         rejected_actions = environment.error_count
-
-    # Go cannot know how Python chose its actions, so the evaluator, batch
-    # size and numeric settings are recorded beside Go's own contract fields.
-    # The settings were captured inside the evaluation context, before
-    # training's settings were restored.
-    metadata = dict(metadata)
-    metadata["evaluation"] = {
-        "policy": EVALUATION_POLICY_V2,
-        "effective_batch_size": slot_count,
-        **settings,
-    }
 
     # Leaving the with block has shut Go down, so elapsed now covers the
     # runner's whole lifetime. The final progress report always follows,
@@ -1036,6 +1124,120 @@ def run_rotated_matches(
     return EvaluationResult(checked, metadata, rejected_actions, timings)
 
 
+def _start_games(active: dict[int, Episode], launches: dict[int, int], episodes: Sequence[Episode]) -> None:
+    """A reused slot starts a new game with no launches from its previous occupant."""
+
+    for episode in episodes:
+        active[episode.env_id] = episode
+        launches[episode.env_id] = 0
+
+
+def _report_turns(
+    active: Mapping[int, Episode],
+    decisions: _PackedDecisions,
+    on_turn: Callable[[TurnRecord], None],
+) -> None:
+    """Report each decision against the board the learner saw before moving."""
+
+    # Only diagnostics need values on the CPU. Row indices stay tied to slot
+    # IDs even when a lower slot has finished and its row is padding.
+    values = decisions.values.cpu().tolist()
+    for env_id, row in decisions.targets.items():
+        episode = active[env_id]
+        on_turn(
+            TurnRecord(
+                env_id=env_id,
+                seed=episode.seed,
+                seat=episode.seat,
+                # A reset gives us turn zero. After that Go supplies the turn.
+                turn=episode.turn if isinstance(episode, StepResult) else 0,
+                observation=episode.observation,
+                value=values[env_id],
+                actions=tuple(
+                    SlotAction(launch=True, target=target) if target >= 0 else SlotAction() for target in row
+                ),
+            )
+        )
+
+
+def _apply_results(
+    results: Sequence[StepResult],
+    active: dict[int, Episode],
+    launches: dict[int, int],
+    outcomes: list[EvaluationOutcome],
+    on_game_end: Callable[[GameEndRecord], None] | None,
+) -> list[int]:
+    """Keep the next boards, record completed games and return slots ready for reuse."""
+
+    finished: list[int] = []
+    for result in results:
+        env_id = result.env_id
+        if env_id not in active:
+            raise ValueError(f"unexpected environment result {env_id}")
+        if result.truncated:
+            raise ValueError(f"validation game {env_id} was truncated")
+        if not result.terminated:
+            active[env_id] = result
+            continue
+
+        # The last board never appears in a turn record. Show it to the
+        # observer before freeing the slot for the next game.
+        if on_game_end is not None:
+            on_game_end(
+                GameEndRecord(
+                    env_id=env_id,
+                    seed=result.seed,
+                    seat=result.seat,
+                    turn=result.turn,
+                    observation=result.observation,
+                    reward=result.reward,
+                    end_reason=result.end_reason,
+                )
+            )
+        outcomes.append(
+            EvaluationOutcome(
+                result.seed,
+                result.seat,
+                result.reward,
+                result.turn,
+                result.end_reason,
+                launches[env_id],
+            )
+        )
+        active.pop(env_id)
+        launches.pop(env_id)
+        finished.append(env_id)
+    return finished
+
+
+def _check_outcome_fields(outcome: object) -> tuple[int, int]:
+    """Validate one game and return its seed and seat for the coverage check."""
+
+    if not isinstance(outcome, EvaluationOutcome):
+        raise EvaluationResultError("invalid outcome type")
+    # False compares equal to seat 0 and True compares equal to a win.
+    # Reject both before checking coverage or adding up rewards.
+    for name in ("seed", "seat", "end_reason"):
+        value = getattr(outcome, name)
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise EvaluationResultError(f"{name} must be an integer")
+    _require_count("turns", outcome.turns)
+    _require_count("launches", outcome.launches)
+
+    reward = outcome.reward
+    if isinstance(reward, bool) or not isinstance(reward, (int, float)) or reward not in (-1, 0, 1):
+        raise EvaluationResultError(f"invalid terminal reward {reward}")
+    identity = (outcome.seed, outcome.seat)
+    if outcome.end_reason not in (END_GAME_FINISHED, END_LEARNER_ELIMINATED):
+        raise EvaluationResultError(f"invalid end reason {outcome.end_reason} for seed/seat {identity}")
+    # Go ends an eliminated learner's episode with a loss.
+    if outcome.end_reason == END_LEARNER_ELIMINATED and reward != -1:
+        raise EvaluationResultError(
+            f"eliminated learner has reward {reward}, want -1, for seed/seat {identity}"
+        )
+    return identity
+
+
 def require_complete_results(
     outcomes: Sequence[EvaluationOutcome], seeds: SeedRange, players: int
 ) -> tuple[EvaluationOutcome, ...]:
@@ -1057,45 +1259,33 @@ def require_complete_results(
     Go slots finish in a different order.
     """
 
+    if not isinstance(outcomes, Sequence):
+        raise EvaluationResultError("outcomes must be a sequence of games")
+
     # This set is the complete expected Cartesian product of seeds and seats.
     # For two seeds on a four-player map, for example, it contains eight
     # distinct identities.
     expected = {(seed, seat) for seed in range(seeds.start, seeds.end) for seat in range(players)}
-    actual: set[tuple[int, int]] = set()
+    actual: dict[tuple[int, int], EvaluationOutcome] = {}
     for outcome in outcomes:
-        identity = (outcome.seed, outcome.seat)
+        identity = _check_outcome_fields(outcome)
         # Check duplication first so the error explains that repeated result
         # directly instead of later describing only the game it displaced.
         if identity in actual:
-            raise ValueError(f"duplicate evaluation result for seed/seat {identity}")
+            raise EvaluationResultError(f"duplicate evaluation result for seed/seat {identity}")
         # A seed outside the selected range or a seat the map does not have
         # belongs to a different evaluation sample and must never affect this
         # score.
         if identity not in expected:
-            raise ValueError(f"unexpected evaluation result for seed/seat {identity}")
-        # Release statistics are binomial: win versus non-win. Restricting the
-        # original reward first prevents an arbitrary positive number from
-        # being silently counted as a legitimate win.
-        if outcome.reward not in (-1.0, 0.0, 1.0):
-            raise ValueError(f"invalid terminal reward {outcome.reward}")
-        # END_ONGOING (0) would mean the game had not ended, so its reward is
-        # not a result; any other value is not a known end reason at all.
-        if outcome.end_reason not in (END_GAME_FINISHED, END_LEARNER_ELIMINATED):
-            raise ValueError(f"invalid end reason {outcome.end_reason} for seed/seat {identity}")
-        # Go ends an eliminated learner's episode with -1. Any other reward
-        # there disagrees with how the game ended.
-        if outcome.end_reason == END_LEARNER_ELIMINATED and outcome.reward != -1.0:
-            raise ValueError(
-                f"eliminated learner has reward {outcome.reward}, want -1, for seed/seat {identity}"
-            )
-        actual.add(identity)
+            raise EvaluationResultError(f"unexpected evaluation result for seed/seat {identity}")
+        actual[identity] = outcome
     # Set subtraction finds every expected game that did not produce a result.
-    missing = sorted(expected - actual)
+    missing = sorted(expected - actual.keys())
     if missing:
-        raise ValueError(f"missing evaluation results: {missing}")
-    # Sorting makes serialized outcomes independent of the order in which
-    # concurrently running Go games happened to finish.
-    return tuple(sorted(outcomes, key=lambda outcome: (outcome.seed, outcome.seat)))
+        raise EvaluationResultError(f"missing evaluation results: {missing}")
+    # Return exactly the games we checked, in the same order regardless of
+    # which Go slot finished first. Never read a runner's collection twice.
+    return tuple(actual[identity] for identity in sorted(actual))
 
 
 def pipeline_gate(
@@ -1149,6 +1339,15 @@ def pipeline_gate(
     return PipelineGateResult(not failed, result.wins, len(result.outcomes), tuple(failed))
 
 
+def _validate_confidence_level(confidence_level: float) -> None:
+    if (
+        isinstance(confidence_level, bool)
+        or not isinstance(confidence_level, (int, float))
+        or not 0.0 < confidence_level < 1.0
+    ):
+        raise ValueError("confidence_level must be finite and in (0, 1)")
+
+
 def clopper_pearson_interval(
     wins: int,
     games: int,
@@ -1185,13 +1384,7 @@ def clopper_pearson_interval(
         raise ValueError("games must be a positive integer")
     if not 0 <= wins <= games:
         raise ValueError("wins must be between zero and games")
-    if (
-        isinstance(confidence_level, bool)
-        or not isinstance(confidence_level, (int, float))
-        or not math.isfinite(confidence_level)
-        or not 0.0 < confidence_level < 1.0
-    ):
-        raise ValueError("confidence_level must be finite and in (0, 1)")
+    _validate_confidence_level(confidence_level)
 
     # A 95% two-sided interval leaves 5% outside the interval. Dividing that
     # equally gives the 2.5% lower-tail and 2.5% upper-tail probabilities used
@@ -1226,6 +1419,151 @@ def clopper_pearson_interval(
     return BinomialInterval(float(confidence_level), lower, upper)
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EvaluationRequirements:
+    """Rules for judging a release or held-out sample, fixed before scoring."""
+
+    # Games across all seats, including draws and losses.
+    expected_games: int
+    required_wins: int
+    # The interval's confidence and the smallest acceptable lower end, as fractions.
+    confidence_level: float
+    minimum_lower_bound: float
+    seats_per_seed: int
+    # Both phases share these rules. The checked runner verifies each seed/seat
+    # pair before scoring, even when a checkpoint report uses a shorter sample.
+    required_rejected_actions: int = field(default=0, init=False)
+    required_results_per_seed_and_seat: int = field(default=1, init=False)
+
+    def __post_init__(self) -> None:
+        self._validate_game_counts()
+        self._validate_probabilities()
+
+    def _validate_game_counts(self) -> None:
+        # Python treats True as 1. Reject it before comparing counts.
+        games = self.expected_games
+        wins = self.required_wins
+        seats = self.seats_per_seed
+        if isinstance(games, bool) or not isinstance(games, int) or games < 1:
+            raise ValueError("expected_games must be a positive integer")
+        if isinstance(wins, bool) or not isinstance(wins, int) or not 0 <= wins <= games:
+            raise ValueError("required_wins must be between zero and expected_games")
+        if not isinstance(seats, int) or seats not in (2, 4):
+            raise ValueError("seats_per_seed must be 2 or 4")
+        if games % seats:
+            raise ValueError("expected_games must include every seat on each board")
+
+    def _validate_probabilities(self) -> None:
+        _validate_confidence_level(self.confidence_level)
+        bound = self.minimum_lower_bound
+        if isinstance(bound, bool) or not isinstance(bound, (int, float)) or not 0.0 <= bound <= 1.0:
+            raise ValueError("minimum_lower_bound must be finite and in [0, 1]")
+
+    @classmethod
+    def release(cls, config: RunConfig) -> Self:
+        """Use the full release target even when a report plays fewer boards."""
+
+        return cls(
+            expected_games=config.release_games,
+            required_wins=config.release_required_wins,
+            confidence_level=config.release_confidence_level,
+            minimum_lower_bound=config.release_minimum_lower_bound,
+            seats_per_seed=config.players,
+        )
+
+    @classmethod
+    def held_out(cls, config: RunConfig) -> Self:
+        """Scale the win target to one protected pool before claiming it."""
+
+        return cls(
+            expected_games=config.held_out_games,
+            required_wins=config.held_out_required_wins,
+            confidence_level=config.release_confidence_level,
+            minimum_lower_bound=config.release_minimum_lower_bound,
+            seats_per_seed=config.players,
+        )
+
+    def release_evidence(self) -> dict[str, int | float]:
+        """Training records the board count where held-out reports record seats."""
+
+        evidence = asdict(self)
+        del evidence["seats_per_seed"]
+        evidence["validation_seeds"] = self.expected_games // self.seats_per_seed
+        return evidence
+
+    def assess_readiness(self, result: EvaluationResult) -> ReleaseReadinessResult:
+        """Return the pass/fail decision, game statistics and every failed check."""
+
+        # Convert the individual game records into the summary a person will see in
+        # evaluation evidence. A positive reward is a win, a negative reward is a
+        # loss, and exactly zero is a draw.
+        games = len(result.outcomes)
+        wins = result.wins
+        losses = sum(outcome.reward < 0.0 for outcome in result.outcomes)
+        draws = sum(outcome.reward == 0.0 for outcome in result.outcomes)
+        # A missing sample is a failed gate, but its partial score is still useful
+        # diagnostic evidence. The vacuous [0, 1] interval handles an empty result
+        # without pretending it measured the model's win probability.
+        interval = (
+            clopper_pearson_interval(
+                wins,
+                games,
+                confidence_level=self.confidence_level,
+            )
+            if games
+            else BinomialInterval(float(self.confidence_level), 0.0, 1.0)
+        )
+
+        # Evaluate every requirement instead of returning after the first failure.
+        # A single validation run can therefore reveal an incomplete sample, an
+        # action-protocol problem, and a weak score together.
+        failed_checks: list[str] = []
+
+        # A smaller sample must not quietly lower the denominator. A larger sample
+        # is also rejected because it would no longer be the versioned fixed test.
+        if games != self.expected_games:
+            failed_checks.append(f"exactly {self.expected_games} completed games")
+
+        # Any rejected action indicates that Python attempted something Go judged
+        # illegal. The model cannot qualify while that correctness problem exists,
+        # regardless of how many remaining games it won.
+        if result.rejected_actions != self.required_rejected_actions:
+            failed_checks.append("zero rejected actions")
+
+        # This is the direct sample-score requirement: 900/1,000 is at least 90%.
+        if wins < self.required_wins:
+            failed_checks.append(f"at least {self.required_wins} wins")
+
+        # The confidence check is deliberately more cautious than the observed
+        # win rate. It asks whether the lower plausible underlying rate reaches the
+        # contract floor, rather than judging only the point estimate above.
+        #
+        # At the configured release sizes this check does not bind after the win-count rule:
+        # 900/1,000 has a lower bound near 87.97%, and 1,800/2,000 has one near
+        # 88.60%, both already above 85%. Keeping the check explicit protects the
+        # statistical meaning of the contract if a later version changes the sample
+        # size while retaining the same observed-rate threshold. For example,
+        # 90/100 wins has a lower bound near 82.38% and would fail this requirement.
+        if interval.lower_bound < self.minimum_lower_bound:
+            failed_checks.append(
+                f"{self.confidence_level:.0%} confidence lower bound at least {self.minimum_lower_bound:.0%}"
+            )
+
+        # Return both the overall decision and the evidence used to make it. Later
+        # orchestration can serialize these fields without recalculating the gate.
+        return ReleaseReadinessResult(
+            requirements=self,
+            passed=not failed_checks,
+            games=games,
+            wins=wins,
+            losses=losses,
+            draws=draws,
+            win_rate=wins / games if games else 0.0,
+            interval=interval,
+            failed_checks=tuple(failed_checks),
+        )
+
+
 def release_readiness_gate(
     result: EvaluationResult,
     *,
@@ -1233,117 +1571,21 @@ def release_readiness_gate(
     required_wins: int = RELEASE_READINESS_WINS,
     minimum_lower_bound: float = RELEASE_READINESS_MINIMUM_LOWER_BOUND,
     confidence_level: float = RELEASE_READINESS_CONFIDENCE,
+    seats_per_seed: int = 2,
 ) -> ReleaseReadinessResult:
-    """Judge completed validation games against the fixed release thresholds.
+    """Judge a sample using the original two-player keyword defaults.
 
-    This function neither plays games nor changes model weights. Its input is
-    the result already returned by ``run_rotated_matches``. Passing requires
-    the complete expected sample, enough wins, a nominal confidence lower bound
-    at or above the configured floor, and zero rejected Go actions. Draws and
-    losses are both non-wins in the interval calculation. The bound is nominal
-    because games sharing a seed are not independent; see
-    ``clopper_pearson_interval``.
-
-    Training calls this method with its config's release-readiness values
-    (1,000 games on two-player maps, 2,000 on four-player ones). Final
-    evaluation calls the same method with the held-out counts. Sharing one
-    method keeps both phases on the same tested counting and confidence
-    calculation.
+    Configured runs build EvaluationRequirements directly so they can validate
+    the target before playing and preserve the actual number of seats.
     """
 
-    # These arguments are parameters because the later held-out evaluation uses
-    # the same calculation with 2,000 games. The defaults above are the fixed
-    # 1,000-game release-readiness contract.
-    if isinstance(expected_games, bool) or not isinstance(expected_games, int) or expected_games < 1:
-        raise ValueError("expected_games must be a positive integer")
-    if (
-        isinstance(required_wins, bool)
-        or not isinstance(required_wins, int)
-        or not 0 <= required_wins <= expected_games
-    ):
-        raise ValueError("required_wins must be between zero and expected_games")
-    if (
-        isinstance(minimum_lower_bound, bool)
-        or not isinstance(minimum_lower_bound, (int, float))
-        or not math.isfinite(minimum_lower_bound)
-        or not 0.0 <= minimum_lower_bound <= 1.0
-    ):
-        raise ValueError("minimum_lower_bound must be finite and in [0, 1]")
-    if (
-        isinstance(confidence_level, bool)
-        or not isinstance(confidence_level, (int, float))
-        or not math.isfinite(confidence_level)
-        or not 0.0 < confidence_level < 1.0
-    ):
-        raise ValueError("confidence_level must be finite and in (0, 1)")
-
-    # Convert the individual game records into the summary a person will see in
-    # evaluation evidence. A positive reward is a win, a negative reward is a
-    # loss, and exactly zero is a draw.
-    games = len(result.outcomes)
-    wins = result.wins
-    losses = sum(outcome.reward < 0.0 for outcome in result.outcomes)
-    draws = sum(outcome.reward == 0.0 for outcome in result.outcomes)
-    # A missing sample is a failed gate, but its partial score is still useful
-    # diagnostic evidence. The vacuous [0, 1] interval handles an empty result
-    # without pretending it measured the model's win probability.
-    interval = (
-        clopper_pearson_interval(
-            wins,
-            games,
-            confidence_level=confidence_level,
-        )
-        if games
-        else BinomialInterval(float(confidence_level), 0.0, 1.0)
-    )
-
-    # Evaluate every requirement instead of returning after the first failure.
-    # A single validation run can therefore reveal an incomplete sample, an
-    # action-protocol problem, and a weak score together.
-    failed_checks: list[str] = []
-
-    # A smaller sample must not quietly lower the denominator. A larger sample
-    # is also rejected because it would no longer be the versioned fixed test.
-    if games != expected_games:
-        failed_checks.append(f"exactly {expected_games} completed games")
-
-    # Any rejected action indicates that Python attempted something Go judged
-    # illegal. The model cannot qualify while that correctness problem exists,
-    # regardless of how many remaining games it won.
-    if result.rejected_actions != 0:
-        failed_checks.append("zero rejected actions")
-
-    # This is the direct sample-score requirement: 900/1,000 is at least 90%.
-    if wins < required_wins:
-        failed_checks.append(f"at least {required_wins} wins")
-
-    # The confidence check is deliberately more cautious than the observed
-    # win rate. It asks whether the lower plausible underlying rate reaches the
-    # contract floor, rather than judging only the point estimate above.
-    #
-    # At the configured release sizes this check does not bind after the win-count rule:
-    # 900/1,000 has a lower bound near 87.97%, and 1,800/2,000 has one near
-    # 88.60%, both already above 85%. Keeping the check explicit protects the
-    # statistical meaning of the contract if a later version changes the sample
-    # size while retaining the same observed-rate threshold. For example,
-    # 90/100 wins has a lower bound near 82.38% and would fail this requirement.
-    if interval.lower_bound < minimum_lower_bound:
-        failed_checks.append(
-            f"{confidence_level:.0%} confidence lower bound at least {minimum_lower_bound:.0%}"
-        )
-
-    # Return both the overall decision and the evidence used to make it. Later
-    # orchestration can serialize these fields without recalculating the gate.
-    return ReleaseReadinessResult(
-        passed=not failed_checks,
-        games=games,
-        wins=wins,
-        losses=losses,
-        draws=draws,
-        win_rate=wins / games if games else 0.0,
-        interval=interval,
-        failed_checks=tuple(failed_checks),
-    )
+    return EvaluationRequirements(
+        expected_games=expected_games,
+        required_wins=required_wins,
+        minimum_lower_bound=minimum_lower_bound,
+        confidence_level=confidence_level,
+        seats_per_seed=seats_per_seed,
+    ).assess_readiness(result)
 
 
 def _inverse_regularized_beta(probability: float, alpha: float, beta: float) -> float:

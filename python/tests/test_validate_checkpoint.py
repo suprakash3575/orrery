@@ -27,15 +27,8 @@ from scripts.validate_checkpoint import validate_checkpoint
 _EVALUATION = {"policy": "eval-policy-v2", "device": "cpu"}
 
 
-class _Policy:
-    def to(self, **_kwargs):
-        return self
-
-    def eval(self):
-        return self
-
-    def state_dict(self):
-        return {}
+class _Policy(torch.nn.Module):
+    """An empty CPU model lets the shared runner inspect the real device."""
 
     def load_state_dict(self, _state, *, strict):
         assert strict
@@ -117,6 +110,7 @@ def test_validate_checkpoint_writes_rotated_report_without_spending_pool(tmp_pat
     assert "Evaluator: `eval-policy-v2` on cpu" in (out / "report.md").read_text()
     assert calls[0]["opponent"] == state.config.release_opponent
     assert calls[0]["players"] == 2
+    assert calls[0]["batch_size"] == state.config.environment_count
     assert "protocol_version" not in calls[0]
     assert report["wins"] == 500
     assert report["losses"] == 500

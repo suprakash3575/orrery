@@ -59,7 +59,7 @@ import json
 import math
 import sys
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -74,10 +74,11 @@ from orrery.evaluate import DEFAULT_ENV_COMMAND
 from orrery.evaluation_context import configure_cuda_workspace, resolve_evaluation_device
 from orrery.evaluator import (
     EvaluationOutcome,
+    EvaluationRunner,
     GameEndRecord,
+    MatchRequest,
     TurnRecord,
-    checked_evaluation_result,
-    evaluation_metadata,
+    run_checked_matches,
     run_rotated_matches,
 )
 from orrery.jsonio import read_json_object
@@ -1246,7 +1247,7 @@ def diagnose_games(
     seed_start: int | None = None,
     run: Path | None = None,
     command: Sequence[str] = DEFAULT_ENV_COMMAND,
-    runner: Callable[..., Any] = run_rotated_matches,
+    runner: EvaluationRunner = run_rotated_matches,
     loader_options: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], set[str]]:
     """Play a model's validation games and write their traces and charts.
@@ -1307,28 +1308,22 @@ def diagnose_games(
 
     # Play every seed from every seat, recording each decision through the hook.
     recorder = TurnRecorder()
-    expected = evaluation_metadata(config, seed_range, opponent)
     total = config.players * (seed_range.end - seed_range.start)
     print(f"playing {total} games against {opponent} on {target} ...", flush=True)
-    result = checked_evaluation_result(
-        runner(
-            policy,
-            command=command,
-            seeds=seed_range,
-            opponent=opponent,
-            batch_size=min(config.environment_count, total),
-            evaluation_policy=config.evaluation_policy,
-            device=target,
-            expected_metadata=expected,
-            players=config.players,
-            on_turn=recorder,
-            on_game_end=recorder.game_ended,
-        ),
-        seed_range,
-        expected,
-        players=config.players,
-        evaluation_policy=config.evaluation_policy,
+    request = MatchRequest(
+        config=config,
+        seeds=seed_range,
+        opponent=opponent,
+        batch_size=min(config.environment_count, total),
         context="V2 diagnosis",
+    )
+    result = run_checked_matches(
+        policy,
+        request,
+        command=command,
+        runner=runner,
+        on_turn=recorder,
+        on_game_end=recorder.game_ended,
     )
 
     # Join each outcome with its recorded turns, in seed and seat order.
@@ -1374,8 +1369,8 @@ def diagnose_games(
         **model,
         "seeds": [seed_range.start, seed_range.end],
         "opponent": opponent,
-        "engine": result.metadata.get("engine"),
-        "evaluation": result.metadata["evaluation"],
+        "engine": result.metadata.engine,
+        "evaluation": result.metadata.evaluation.to_dict(),
         "rejected_actions": result.rejected_actions,
         "results_by_seat": {str(seat): counts for seat, counts in by_seat.items()},
         "measurements": measurement_summary(game_rows),

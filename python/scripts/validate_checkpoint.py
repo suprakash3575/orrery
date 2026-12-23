@@ -21,10 +21,11 @@ from orrery.env_client import END_LEARNER_ELIMINATED
 from orrery.evaluate import DEFAULT_ENV_COMMAND
 from orrery.evaluation_context import configure_cuda_workspace, resolve_evaluation_device
 from orrery.evaluator import (
-    checked_evaluation_result,
-    evaluation_metadata,
+    EvaluationRequirements,
+    EvaluationRunner,
+    MatchRequest,
     interval_evidence,
-    release_readiness_gate,
+    run_checked_matches,
     run_rotated_matches,
     timings_evidence,
     validation_summary,
@@ -111,7 +112,7 @@ def validate_checkpoint(
     checkpoint: Path,
     output: Path,
     *,
-    runner: Callable = run_rotated_matches,
+    runner: EvaluationRunner = run_rotated_matches,
     loader: Callable = load_checkpoint,
     policy_factory: Callable = OrbitPolicy,
     command: Sequence[str] = DEFAULT_ENV_COMMAND,
@@ -148,34 +149,16 @@ def validate_checkpoint(
     # played against the fixed release opponent, never the training opponent:
     # a run that trained against random-v1 must not appear to meet release
     # thresholds by beating random-v1.
-    expected = evaluation_metadata(config, seed_range, config.release_opponent)
-    raw = runner(
-        policy,
-        command=command,
+    request = MatchRequest(
+        config=config,
         seeds=seed_range,
         opponent=config.release_opponent,
         batch_size=config.environment_count,
-        evaluation_policy=config.evaluation_policy,
-        device=target,
-        expected_metadata=expected,
-        players=config.players,
-    )
-    result = checked_evaluation_result(
-        raw,
-        seed_range,
-        expected,
-        players=config.players,
-        evaluation_policy=config.evaluation_policy,
         context="checkpoint validation report",
     )
-    evaluation = result.metadata["evaluation"]
-    decision = release_readiness_gate(
-        result,
-        expected_games=config.release_games,
-        required_wins=config.release_required_wins,
-        minimum_lower_bound=config.release_minimum_lower_bound,
-        confidence_level=config.release_confidence_level,
-    )
+    result = run_checked_matches(policy, request, command=command, runner=runner)
+    evaluation = result.metadata.evaluation
+    decision = EvaluationRequirements.release(config).assess_readiness(result)
     # "eliminated" is a subset of "losses": games where the learner was wiped
     # out before the game itself ended, as opposed to losing on ships.
     by_seat = {
@@ -198,7 +181,7 @@ def validate_checkpoint(
         "environment_steps": state.environment_steps,
         "seed_range": [seed_range.start, seed_range.end],
         "opponent": config.release_opponent,
-        "metadata": result.metadata,
+        "metadata": result.metadata.to_dict(),
         "wins": decision.wins,
         "losses": decision.losses,
         "draws": decision.draws,
@@ -229,8 +212,8 @@ def validate_checkpoint(
         f"- Reusable seeds: [{seed_range.start:,}, {seed_range.end:,}), every seat",
         # The device and evaluator that decided the moves. Reports from
         # different devices are separate evidence, not exact replays.
-        f"- Evaluator: `{evaluation['policy']}` on {evaluation['device']}"
-        + (f" ({evaluation['device_name']})" if "device_name" in evaluation else ""),
+        f"- Evaluator: `{evaluation.policy}` on {evaluation.device}"
+        + (f" ({evaluation.device_name})" if evaluation.device_name is not None else ""),
         f"- Opponent: `{config.release_opponent}`",
         "",
         f"**Results:** {decision.wins} wins, {decision.losses} losses, {decision.draws} draws in {len(result.outcomes)} games ({report['win_rate']:.1%} win rate).",

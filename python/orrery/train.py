@@ -38,24 +38,25 @@ from .checkpoint import (
     restore_random_states,
     save_checkpoint,
 )
-from .config import RunConfig, load_run_config
+from .config import RunConfig, SeedRange, load_run_config
 from .env_client import OBSERVATION_DIMENSIONS, EnvClient, Episode
 from .evaluation_context import configure_cuda_workspace
 from .evaluator import (
+    EvaluationRequirements,
     EvaluationResult,
+    EvaluationRunner,
+    MatchRequest,
     ValidationProgress,
-    checked_evaluation_result,
-    evaluation_metadata,
     interval_evidence,
     pipeline_gate,
-    release_readiness_gate,
+    run_checked_matches,
     run_rotated_matches,
     timings_evidence,
     validation_summary,
 )
 from .jsonio import json_value, read_json_object, write_json_atomic, write_json_exclusive
 from .metrics import CSVMetricLogger, TrainingMetrics, explained_variance
-from .model import OrbitPolicy, policy_device
+from .model import OrbitPolicy
 from .paths import REPOSITORY_ROOT
 from .ppo import PPOUpdateMetrics, ppo_update
 from .profiling import (
@@ -84,9 +85,6 @@ RELEASE_READINESS_GATE = "release-readiness"
 DEVELOPMENT_ENGINE = "development"
 DIRTY_ENGINE_SUFFIX = "+dirty"
 
-# Tests can replace the real rotated-game runner with a small controlled result
-# while production keeps the same call shape and uses run_rotated_matches.
-ValidationRunner = Callable[..., EvaluationResult]
 # Called as (policy, config, command, runner, on_progress=...). Callable cannot
 # spell the keyword argument, so the parameters are left open here.
 PhaseValidation = Callable[..., EvaluationResult]
@@ -473,7 +471,7 @@ def _validation_record(
         "training_environment_steps": environment_steps,
         "validation_boundary": validation_boundary,
         "rejected_actions": result.rejected_actions,
-        "metadata": dict(result.metadata),
+        "metadata": result.metadata.to_dict(),
         # Built field by field, so a new EvaluationOutcome field must be added
         # here too. This one record becomes the evidence file, the
         # checkpoint's validation history, and any archived release evidence.
@@ -506,32 +504,18 @@ def _validation_record(
 
     if phase.gate_name != RELEASE_READINESS_GATE:
         raise ValueError(f"unknown validation gate {phase.gate_name!r}")
-    gate = release_readiness_gate(
-        result,
-        expected_games=phase.game_count,
-        required_wins=config.release_required_wins,
-        minimum_lower_bound=config.release_minimum_lower_bound,
-        confidence_level=config.release_confidence_level,
-    )
+    gate = EvaluationRequirements.release(config).assess_readiness(result)
     # The checked Go metadata already contains the authoritative seed interval.
     # Reusing it here avoids deriving a third copy that could drift from the
     # runner request and the metadata embedded below.
-    seed_range = result.metadata["seed_range"]
+    seed_range = result.metadata.seed_range
     common.update(
         evaluation_policy=config.evaluation_policy,
         # The release record names the opponent these games were played
         # against, which is the fixed release opponent, not the training one.
         opponent=config.release_opponent,
         seed_range=list(seed_range),
-        requirements={
-            "validation_seeds": config.release_validation_seeds,
-            "expected_games": phase.game_count,
-            "required_wins": config.release_required_wins,
-            "confidence_level": config.release_confidence_level,
-            "minimum_lower_bound": config.release_minimum_lower_bound,
-            "required_rejected_actions": 0,
-            "required_results_per_seed_and_seat": 1,
-        },
+        requirements=gate.requirements.release_evidence(),
         wins=gate.wins,
         losses=gate.losses,
         draws=gate.draws,
@@ -604,7 +588,7 @@ def run_training(
     resume_checkpoint: str | Path | None = None,
     init_checkpoint: str | Path | None = None,
     archive_root: str | Path | None = None,
-    validation_runner: ValidationRunner = run_rotated_matches,
+    validation_runner: EvaluationRunner = run_rotated_matches,
     clock: Callable[[], float] = monotonic,
     profile: bool = False,
     timing_clock: Callable[[], float] = monotonic,
@@ -962,7 +946,7 @@ class _RunSetup:
     destination: Path
     # The command that starts Go; validation starts its own copy with it.
     command: Sequence[str]
-    validation_runner: ValidationRunner
+    validation_runner: EvaluationRunner
     # ``clock`` times collection plus PPO for metrics.csv; ``timing_clock``
     # times whole updates for timings.csv. Tests replace both.
     clock: Callable[[], float]
@@ -2275,7 +2259,7 @@ def _run_pipeline_validation(
     policy: nn.Module,
     config: RunConfig,
     command: Sequence[str],
-    validation_runner: ValidationRunner,
+    validation_runner: EvaluationRunner,
     *,
     on_progress: ProgressCallback | None = None,
 ) -> EvaluationResult:
@@ -2291,39 +2275,16 @@ def _run_pipeline_validation(
     from a different Go contract from being accepted silently.
     """
 
-    # SeedRange uses a half-open interval. Adding the sample count therefore
-    # produces exactly pipeline_validation_seeds distinct boards.
-    validation_end = config.validation_seeds.start + config.pipeline_validation_seeds
-    validation_seeds = type(config.validation_seeds)(
-        config.validation_seeds.start,
-        validation_end,
-    )
-    expected_metadata = evaluation_metadata(
-        config,
-        validation_seeds,
-        config.pipeline_opponent,
-    )
-    result = validation_runner(
-        policy,
-        command=command,
-        seeds=validation_seeds,
+    start = config.validation_seeds.start
+    request = MatchRequest(
+        config=config,
+        seeds=SeedRange(start, start + config.pipeline_validation_seeds),
         opponent=config.pipeline_opponent,
-        evaluation_policy=config.evaluation_policy,
-        device=policy_device(policy),
         batch_size=config.environment_count,
-        expected_metadata=expected_metadata,
-        # Validation plays maps with the same player count as the training run
-        # whose weights it is judging.
-        players=config.players,
-        on_progress=on_progress,
-    )
-    return checked_evaluation_result(
-        result,
-        validation_seeds,
-        expected_metadata,
-        players=config.players,
-        evaluation_policy=config.evaluation_policy,
         context="pipeline validation",
+    )
+    return run_checked_matches(
+        policy, request, command=command, runner=validation_runner, on_progress=on_progress
     )
 
 
@@ -2331,7 +2292,7 @@ def _run_release_readiness_validation(
     policy: nn.Module,
     config: RunConfig,
     command: Sequence[str],
-    validation_runner: ValidationRunner,
+    validation_runner: EvaluationRunner,
     *,
     on_progress: ProgressCallback | None = None,
 ) -> EvaluationResult:
@@ -2346,37 +2307,16 @@ def _run_release_readiness_validation(
     run that trained against an easier bot is still judged against heuristic-v2.
     """
 
-    validation_seeds = type(config.validation_seeds)(
-        config.validation_seeds.start,
-        config.validation_seeds.start + config.release_validation_seeds,
-    )
-    expected_metadata = evaluation_metadata(
-        config,
-        validation_seeds,
-        config.release_opponent,
-    )
-    result = validation_runner(
-        policy,
-        command=command,
-        seeds=validation_seeds,
+    start = config.validation_seeds.start
+    request = MatchRequest(
+        config=config,
+        seeds=SeedRange(start, start + config.release_validation_seeds),
         opponent=config.release_opponent,
-        evaluation_policy=config.evaluation_policy,
-        device=policy_device(policy),
         batch_size=config.environment_count,
-        expected_metadata=expected_metadata,
-        # Release readiness belongs to this training run, so it inherits the
-        # player count stored in the run configuration and its checkpoints.
-        players=config.players,
-        on_progress=on_progress,
-    )
-
-    return checked_evaluation_result(
-        result,
-        validation_seeds,
-        expected_metadata,
-        players=config.players,
-        evaluation_policy=config.evaluation_policy,
         context="release validation",
+    )
+    return run_checked_matches(
+        policy, request, command=command, runner=validation_runner, on_progress=on_progress
     )
 
 

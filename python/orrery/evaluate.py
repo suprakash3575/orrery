@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import torch
 from torch import nn
@@ -30,15 +30,17 @@ from .evaluation_pool import (
 )
 from .evaluator import (
     EvaluationModel,
+    EvaluationRequirements,
     EvaluationResult,
+    EvaluationRunner,
+    MatchRequest,
     ReleaseReadinessResult,
-    checked_evaluation_result,
-    evaluation_metadata,
     interval_evidence,
     prepare_evaluation_model,
-    release_readiness_gate,
+    run_checked_matches,
     run_rotated_matches,
     timings_evidence,
+    validate_evaluation_batch_size,
     validation_summary,
 )
 from .jsonio import json_value, read_json_object, write_json_exclusive
@@ -88,9 +90,10 @@ class _ClaimedMatches:
     result: EvaluationResult
 
 
-EvaluationRunner = Callable[..., EvaluationResult]
-# Called as loader(archive_directory, device=...), like load_archived_candidate.
-CandidateLoader = Callable[..., ArchivedCandidate]
+class CandidateLoader(Protocol):
+    """Load a frozen candidate on the requested device before spending a pool."""
+
+    def __call__(self, path: str | Path, /, *, device: str | None) -> ArchivedCandidate: ...
 
 
 def run_held_out_evaluation(
@@ -128,13 +131,18 @@ def run_held_out_evaluation(
     # archive, or a missing GPU, therefore cannot waste an evaluation pool.
     loader = candidate_loader or load_archived_candidate
     candidate = loader(archive_directory, device=device)
+
     # Evaluation does not require the same number of simultaneous games as
     # training. When the user gives no override, reuse the archived run's
     # environment count so memory and process behavior remain familiar.
     if batch_size is None:
         batch_size = candidate.config.environment_count
-    if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
-        raise ValueError("batch_size must be a positive integer")
+    validate_evaluation_batch_size(batch_size)
+
+    # We can use each pool only once. Before claiming it, check that the
+    # required win rate works out to a whole number of wins for these games.
+    requirements = EvaluationRequirements.held_out(candidate.config)
+
     # Make the evaluator's private copy of the model now, on its device. The
     # copy is a fresh allocation, so an out-of-memory error or a mismatched
     # evaluator surfaces here, while the pool is still unspent.
@@ -167,13 +175,7 @@ def run_held_out_evaluation(
     # Stage 3: reduce the complete game list to wins, losses, draws, confidence
     # bounds, and the final pass/fail decision. This changes no model weights.
     result = matches.result
-    decision = release_readiness_gate(
-        result,
-        expected_games=candidate.config.held_out_games,
-        required_wins=candidate.config.held_out_required_wins,
-        minimum_lower_bound=candidate.config.release_minimum_lower_bound,
-        confidence_level=candidate.config.release_confidence_level,
-    )
+    decision = requirements.assess_readiness(result)
 
     # Stage 4: publish the detailed evidence before declaring the manifest
     # entry complete. If publication fails, the pool correctly remains
@@ -220,8 +222,8 @@ def _run_claimed_matches(
     ``claim`` supplies the exact 1,000-seed range. ``candidate`` supplies the
     run configuration and versioned opponent. ``prepared`` is the evaluator's
     private model copy, made before the claim so allocating it cannot spend
-    the pool. The runner starts a Go environment,
-    plays each seed from both learner seats, and returns 2,000 terminal outcomes.
+    the pool. The runner plays each seed from every seat,
+    returning 2,000 outcomes on two-player maps or 4,000 on four-player maps.
 
     ``run_with_claimed_evaluation_pool`` invokes this function only after the
     irreversible manifest write succeeds. Keeping the match work in a named
@@ -236,44 +238,17 @@ def _run_claimed_matches(
         claim.manifest_path,
         candidate.config,
     )
-    # Describe the Go contract expected for this attempt. The runner compares
-    # these values with Go's create response before accepting any score.
-    # Final evaluation plays the fixed release opponent, the same one release
-    # readiness used, whatever the archived run trained against.
-    expected_metadata = evaluation_metadata(
-        candidate.config,
-        claim.seeds,
-        candidate.config.release_opponent,
-    )
-    # This is the Python-to-Go game boundary. The reusable runner repeatedly
-    # chooses deterministic actions, sends them to Go, and receives the next
-    # observations until every scheduled game terminates.
-    result = evaluation_runner(
-        prepared,
-        command=command,
+    # Use the claimed boards and the release opponent, even when training
+    # used a different opponent. Reuse the model prepared before the claim.
+    request = MatchRequest(
+        config=candidate.config,
         seeds=claim.seeds,
         opponent=candidate.config.release_opponent,
         batch_size=batch_size,
-        evaluation_policy=prepared.evaluation_policy,
-        device=prepared.device,
-        expected_metadata=expected_metadata,
-        # The archive owns the player count. Final evaluation must replay that
-        # recorded contract instead of silently using a default.
-        players=candidate.config.players,
+        context="held-out evaluation",
     )
-    # Check coverage and metadata once more at this command boundary. An
-    # injected or future runner cannot bypass the held-out evidence rules.
-    return _ClaimedMatches(
-        manifest_at_start=manifest_at_start,
-        result=checked_evaluation_result(
-            result,
-            claim.seeds,
-            expected_metadata,
-            players=candidate.config.players,
-            evaluation_policy=candidate.config.evaluation_policy,
-            context="held-out evaluation",
-        ),
-    )
+    result = run_checked_matches(prepared, request, command=command, runner=evaluation_runner)
+    return _ClaimedMatches(manifest_at_start=manifest_at_start, result=result)
 
 
 def load_archived_candidate(
@@ -445,16 +420,7 @@ def _evaluation_evidence(
         # this complete record retains every training, seed, threshold, and
         # source-revision value needed to interpret the checkpoint later.
         "run_config": json_value(candidate.config.to_dict()),
-        "requirements": {
-            "expected_games": candidate.config.held_out_games,
-            "required_wins": candidate.config.held_out_required_wins,
-            "confidence_level": candidate.config.release_confidence_level,
-            "minimum_lower_bound": candidate.config.release_minimum_lower_bound,
-            "required_rejected_actions": 0,
-            "required_results_per_seed_and_seat": 1,
-            # Every seed is played once from each seat on the map.
-            "seats_per_seed": candidate.config.players,
-        },
+        "requirements": asdict(decision.requirements),
         "aggregate": {
             "games": decision.games,
             "wins": decision.wins,
@@ -473,12 +439,12 @@ def _evaluation_evidence(
             "protocol": candidate.config.protocol_version,
             "observation": candidate.config.observation_schema,
             "generator": candidate.config.generator_version,
-            "engine": result.metadata["engine"],
+            "engine": result.metadata.engine,
             "players": candidate.config.players,
-            "dimensions": result.metadata["dimensions"],
+            "dimensions": asdict(result.metadata.dimensions),
             # Device, software versions and numeric settings actually used,
             # needed to tell an exact replay from separate evidence.
-            "evaluation": result.metadata["evaluation"],
+            "evaluation": result.metadata.evaluation.to_dict(),
         },
         "command": {
             "environment": list(command),

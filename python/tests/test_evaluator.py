@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import FrozenInstanceError, replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -11,15 +12,17 @@ import torch
 from torch import nn
 
 import orrery.evaluator as evaluator_module
-from orrery.config import SeedRange
+from orrery.config import SeedRange, load_run_config
 from orrery.env_client import (
     BODY_FEATURES,
     BODY_SLOTS,
     END_GAME_FINISHED,
     END_LEARNER_ELIMINATED,
     END_ONGOING,
+    OBSERVATION_DIMENSIONS,
     PLAYER_FEATURES,
     PLAYER_SLOTS,
+    REPOSITORY_ROOT,
     SCHEDULE_ROTATE,
     EnvClient,
     Episode,
@@ -27,13 +30,17 @@ from orrery.env_client import (
     SlotAction,
     StepResult,
 )
-from orrery.evaluation_context import evaluation_context
+from orrery.evaluation_context import evaluation_context, execution_settings
+from orrery.evaluation_metadata import EvaluationMetadata, EvaluationSettings
 from orrery.evaluator import (
     EVALUATION_POLICY_V2,
     PROGRESS_INTERVAL_SECONDS,
     EvaluationOutcome,
+    EvaluationRequirements,
     EvaluationResult,
+    EvaluationResultError,
     GameEndRecord,
+    MatchRequest,
     RunnerTimings,
     TurnRecord,
     ValidationProgress,
@@ -44,6 +51,7 @@ from orrery.evaluator import (
     release_readiness_gate,
     require_complete_results,
     require_finite_scores,
+    run_checked_matches,
     run_rotated_matches,
     timings_evidence,
     validation_summary,
@@ -198,6 +206,12 @@ def test_eval_policy_v2_refuses_non_finite_scores_that_matter(change: object, me
         require_finite_scores(flags.tolist())
 
 
+@pytest.mark.parametrize("count", [2, 4])
+def test_finite_scores_require_one_flag_per_score_group(count: int) -> None:
+    with pytest.raises(ValueError):
+        require_finite_scores([True] * count)
+
+
 def test_eval_policy_v2_ignores_non_finite_scores_that_cannot_matter() -> None:
     """Masked illegal targets, non-launchable sources and padding are not checked.
 
@@ -334,6 +348,44 @@ def test_complete_results_reject_incomplete_or_malformed_games(
         require_complete_results(outcomes, SeedRange(10, 11), players)
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("seed", 10.0),
+        ("seed", [10]),
+        ("seat", False),
+        ("seat", 0.0),
+        ("reward", True),
+        ("reward", False),
+        ("reward", "1"),
+        ("end_reason", True),
+        ("end_reason", 1.0),
+        ("turns", -2),
+        ("turns", True),
+        ("turns", 20.0),
+        ("launches", -1),
+        ("launches", False),
+        ("launches", 1.5),
+    ],
+)
+def test_complete_results_check_each_field_before_counting_games(field: str, value: object) -> None:
+    games = _complete(2)
+    games[0] = replace(games[0], **{field: value})
+    with pytest.raises(EvaluationResultError, match=field):
+        require_complete_results(games, SeedRange(10, 11), 2)
+
+
+def test_complete_results_reject_a_record_of_the_wrong_type() -> None:
+    with pytest.raises(EvaluationResultError, match="outcome"):
+        require_complete_results([object()], SeedRange(10, 11), 2)
+
+
+def test_complete_results_accept_zero_counts_and_sort_by_seat() -> None:
+    first, second = _complete(2)
+    first = replace(first, turns=0, launches=0, reward=0)
+    assert require_complete_results([second, first], SeedRange(10, 11), 2) == (first, second)
+
+
 def test_pipeline_gate_reports_score_and_legality_failures() -> None:
     """Collect both runtime gate failures instead of reporting only the first.
 
@@ -349,7 +401,7 @@ def test_pipeline_gate_reports_score_and_legality_failures() -> None:
             EvaluationOutcome(10, 0, 1.0, 20, END_GAME_FINISHED, 1),
             EvaluationOutcome(10, 1, -1.0, 21, END_GAME_FINISHED, 1),
         ),
-        {},
+        _gate_metadata((10, 11)),
         1,
     )
 
@@ -436,6 +488,73 @@ def test_clopper_pearson_resolves_the_85_percent_boundary_with_binomial_oracle(
     assert passing_tail <= 0.025
 
 
+@pytest.mark.parametrize("players", [2, 4])
+def test_evaluation_requirements_use_the_full_configured_sample(players: int) -> None:
+    config = load_run_config(REPOSITORY_ROOT / "configs" / f"rl-v2-{players}p.toml")
+    release = EvaluationRequirements.release(config)
+    held_out = EvaluationRequirements.held_out(config)
+
+    assert (release.expected_games, release.required_wins) == (500 * players, 450 * players)
+    assert (held_out.expected_games, held_out.required_wins) == (1_000 * players, 900 * players)
+    assert release.seats_per_seed == held_out.seats_per_seed == players
+    assert release.release_evidence()["validation_seeds"] == 500
+    assert "seats_per_seed" not in release.release_evidence()
+
+
+@pytest.mark.parametrize(
+    ("field_name", "invalid_value"),
+    [
+        ("expected_games", True),
+        ("expected_games", 0),
+        ("expected_games", 1_001),
+        ("required_wins", 1.5),
+        ("required_wins", -1),
+        ("required_wins", 1_001),
+        ("seats_per_seed", 2.0),
+        ("seats_per_seed", 3),
+        ("confidence_level", False),
+        ("confidence_level", 0.0),
+        ("confidence_level", 1.0),
+        ("confidence_level", math.nan),
+        ("minimum_lower_bound", True),
+        ("minimum_lower_bound", -0.01),
+        ("minimum_lower_bound", math.inf),
+    ],
+)
+def test_invalid_requirements_fail_at_construction(field_name: str, invalid_value: object) -> None:
+    config = load_run_config(REPOSITORY_ROOT / "configs" / "rl-v2-2p.toml")
+    rules = EvaluationRequirements.release(config)
+    with pytest.raises(ValueError, match=field_name):
+        replace(rules, **{field_name: invalid_value})
+
+
+def test_decision_preserves_the_exact_requirements_used_for_scoring() -> None:
+    # A custom 75% target with a zero lower bound accepts three of four wins.
+    config = load_run_config(REPOSITORY_ROOT / "configs" / "rl-v2-2p.toml")
+    rules = EvaluationRequirements.release(
+        replace(
+            config,
+            release_validation_seeds=2,
+            release_required_wins=3,
+            release_confidence_level=0.9,
+            release_minimum_lower_bound=0.0,
+        )
+    )
+    result = _evaluation_result(wins=3, losses=1, draws=0)
+    decision = rules.assess_readiness(result)
+
+    assert decision.passed
+    assert decision.requirements is rules
+    assert decision.interval.confidence_level == 0.9
+    assert not replace(rules, minimum_lower_bound=1.0).assess_readiness(result).passed
+    with pytest.raises(FrozenInstanceError):
+        rules.required_wins = 4
+    with pytest.raises(ValueError, match="init=False"):
+        replace(rules, required_rejected_actions=1)
+    with pytest.raises(ValueError, match="init=False"):
+        replace(rules, required_results_per_seed_and_seat=2)
+
+
 def test_release_readiness_gate_accepts_the_complete_required_result() -> None:
     """Accept 900 wins only when all 1,000 games and runtime checks are present.
 
@@ -481,6 +600,135 @@ def test_release_readiness_gate_reports_every_failed_requirement() -> None:
     )
 
 
+def test_checked_matches_keep_the_settings_verified_before_scoring() -> None:
+    config = load_run_config(REPOSITORY_ROOT / "configs" / "rl-v2-2p.toml")
+    request = MatchRequest(
+        config=config, seeds=SeedRange(10, 11), opponent="idle-v1", batch_size=2, context="settings test"
+    )
+    metadata = request.expected_metadata()
+    metadata.update(
+        engine="test-engine",
+        dimensions=OBSERVATION_DIMENSIONS,
+        evaluation={"policy": config.evaluation_policy, "device": "cpu"},
+    )
+
+    supplied = EvaluationResult(tuple(_complete(2)), metadata, rejected_actions=0)
+
+    def runner(_policy: object, **_kwargs: object) -> EvaluationResult:
+        return supplied
+
+    checked = run_checked_matches(_IdlePolicy().eval(), request, command=[], runner=runner)
+
+    # Reuse the immutable record even when the runner keeps the original containers.
+    assert checked.metadata is supplied.metadata
+    metadata["seed_range"][0] = 99
+    metadata["evaluation"]["policy"] = "other-policy"
+    assert checked.metadata.seed_range == (10, 11)
+    assert checked.metadata.evaluation.policy == config.evaluation_policy
+
+
+def test_metadata_is_immutable_including_nested_fields() -> None:
+    metadata = _gate_metadata((10, 11))
+    with pytest.raises(FrozenInstanceError):
+        metadata.opponent = "other-opponent"
+    with pytest.raises(TypeError):
+        metadata.seed_range[0] = 99
+    with pytest.raises(FrozenInstanceError):
+        metadata.dimensions.body_slots = 1
+    with pytest.raises(FrozenInstanceError):
+        metadata.evaluation.device = "cuda"
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_metadata_round_trip_preserves_the_report_fields(
+    device: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Only query the settings. No GPU or real games are needed.
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda _device: "Test GPU")
+    settings = execution_settings(torch.device(device))
+    settings.update(policy=EVALUATION_POLICY_V2, effective_batch_size=2, mha_fastpath=None)
+    raw = _environment_metadata((10, 11), "idle-v1")
+    metadata = EvaluationMetadata.from_mapping(raw, evaluation=EvaluationSettings(**settings))
+    metadata.require_matches(raw, context="environment")
+    raw["evaluation"] = settings
+
+    report = metadata.to_dict()
+    assert report == raw
+    assert EvaluationMetadata.from_mapping(report) == metadata
+    report["seed_range"][0] = 99
+    report["evaluation"]["device"] = "other"
+    report["dimensions"]["body_slots"] = 1
+    assert metadata.to_dict() == raw
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("seed_range", (True, 2)),
+        ("seed_range", (10, 10)),
+        ("seed_range", (10, 11, 12)),
+        ("seed_range", [10, 11]),
+        ("cursor", -1),
+        ("cursor", True),
+        ("engine", ["mutable"]),
+        ("evaluation", {"policy": EVALUATION_POLICY_V2}),
+        ("dimensions", OBSERVATION_DIMENSIONS),
+    ],
+)
+def test_metadata_rejects_invalid_fields(field: str, value: object) -> None:
+    with pytest.raises(EvaluationResultError):
+        replace(_gate_metadata((10, 11)), **{field: value})
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("effective_batch_size", False),
+        ("cpu_threads", 0),
+        ("deterministic_algorithms", 1),
+        ("device_name", ["mutable"]),
+    ],
+)
+def test_evaluation_settings_reject_invalid_fields(field: str, value: object) -> None:
+    with pytest.raises(EvaluationResultError, match=field):
+        replace(_gate_metadata((10, 11)).evaluation, **{field: value})
+
+
+@pytest.mark.parametrize(
+    ("batch_size", "opponent", "message"),
+    [(True, "idle-v1", "batch_size"), (0, "idle-v1", "batch_size"), (1, "  ", "opponent")],
+)
+def test_match_request_rejects_invalid_inputs(batch_size: int, opponent: str, message: str) -> None:
+    config = load_run_config(REPOSITORY_ROOT / "configs" / "rl-v2-2p.toml")
+    with pytest.raises(ValueError, match=message):
+        MatchRequest(
+            config=config,
+            seeds=SeedRange(1_000_000, 1_000_001),
+            opponent=opponent,
+            batch_size=batch_size,
+            context="request test",
+        )
+
+
+def test_wrong_environment_settings_stop_before_the_first_game(monkeypatch: pytest.MonkeyPatch) -> None:
+    class WrongOpponentClient(_two_turn_client(_observation())):
+        def reset(self, ids: object) -> list[Episode]:
+            pytest.fail("started a game against the wrong opponent")
+
+    monkeypatch.setattr(evaluator_module, "EnvClient", WrongOpponentClient)
+    with pytest.raises(EvaluationResultError, match="environment metadata 'opponent'"):
+        run_rotated_matches(
+            _IdlePolicy().eval(),
+            command=("unused",),
+            seeds=SeedRange(10, 11),
+            opponent="idle-v1",
+            batch_size=2,
+            players=2,
+            expected_metadata={"opponent": "other-opponent"},
+            **_V2,
+        )
+
+
 @pytest.mark.parametrize("players", [2, 4])
 def test_rotated_runner_returns_each_seed_and_seat_once(env_command: tuple[str, ...], players: int) -> None:
     """Run complete rotated games through the real Go environment process.
@@ -492,15 +740,16 @@ def test_rotated_runner_returns_each_seed_and_seat_once(env_command: tuple[str, 
     terminal collection, deterministic result ordering, and zero rejections.
     """
 
-    result = run_rotated_matches(
-        _IdlePolicy().eval(),
-        command=env_command,
+    config = load_run_config(REPOSITORY_ROOT / "configs" / f"rl-v2-{players}p.toml")
+    request = MatchRequest(
+        config=config,
         seeds=SeedRange(1_000_000, 1_000_002),
         opponent="idle-v1",
         batch_size=3,
-        players=players,
-        **_V2,
-        expected_metadata={"schedule": "rotate", "opponent": "idle-v1"},
+        context="rotated runner test",
+    )
+    result = run_checked_matches(
+        _IdlePolicy().eval(), request, command=env_command, runner=run_rotated_matches
     )
 
     assert [(item.seed, item.seat) for item in result.outcomes] == [
@@ -740,6 +989,38 @@ def test_runner_counts_each_games_launches_and_resets_on_refill(
     assert result.timings.peak_reserved_bytes is None
 
 
+def test_turn_records_restart_only_for_the_refilled_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two slots finish together. Only slot 0 gets the last unstarted game."""
+
+    client = _scheduled_client(_observation(), [1, 1, 2, 1], players=2)
+    monkeypatch.setattr(evaluator_module, "EnvClient", client)
+    events: list[tuple[str, int, int]] = []
+    run_rotated_matches(
+        _IdlePolicy().eval(),
+        command=("unused",),
+        seeds=SeedRange(1_000_000, 1_000_002),
+        opponent="idle-v1",
+        batch_size=3,
+        players=2,
+        on_turn=lambda record: events.append(("turn", record.env_id, record.turn)),
+        on_game_end=lambda record: events.append(("end", record.env_id, record.turn)),
+        **_V2,
+    )
+
+    # The old games end before slot 0 restarts. Slot 2 keeps its completed turn.
+    assert events == [
+        ("turn", 0, 0),
+        ("turn", 1, 0),
+        ("turn", 2, 0),
+        ("end", 0, 1),
+        ("end", 1, 1),
+        ("turn", 0, 0),
+        ("turn", 2, 1),
+        ("end", 0, 1),
+        ("end", 2, 2),
+    ]
+
+
 def test_progress_reports_are_spaced_and_end_with_final_totals(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -872,12 +1153,12 @@ def test_runner_keeps_a_fixed_batch_with_padding_and_reads_rows_by_slot(
     last_turn = [(record.env_id, record.value) for record in records if record.turn == 2]
     assert last_turn == [(1, 21.0), (2, 32.0)]
     assert [item.turns for item in result.outcomes] == [1, 3, 3, 1]
-    evaluation = result.metadata["evaluation"]
-    assert evaluation["policy"] == EVALUATION_POLICY_V2
-    assert evaluation["effective_batch_size"] == 3
-    assert evaluation["device"] == "cpu"
-    assert evaluation["deterministic_algorithms"] is True
-    assert evaluation["float32_matmul_precision"] == "highest"
+    evaluation = result.metadata.evaluation
+    assert evaluation.policy == EVALUATION_POLICY_V2
+    assert evaluation.effective_batch_size == 3
+    assert evaluation.device == "cpu"
+    assert evaluation.deterministic_algorithms is True
+    assert evaluation.float32_matmul_precision == "highest"
 
 
 @pytest.mark.parametrize(
@@ -1129,8 +1410,8 @@ def test_cuda_smoke_repeats_real_policy_games_exactly(env_command: tuple[str, ..
 
     assert first.outcomes == second.outcomes
     assert first_decisions == second_decisions
-    assert first.metadata["evaluation"] == second.metadata["evaluation"]
-    assert first.metadata["evaluation"]["device"] == "cuda"
+    assert first.metadata.evaluation == second.metadata.evaluation
+    assert first.metadata.evaluation.device == "cuda"
     assert first.rejected_actions == second.rejected_actions == 0
 
 
@@ -1181,6 +1462,29 @@ def _launching_policy() -> nn.Module:
     return _FixedPolicy(launch, target).eval()
 
 
+def _environment_metadata(seed_range: tuple[int, int], opponent: str) -> dict[str, object]:
+    """Match the public settings returned by EnvClient.create."""
+
+    return {
+        "v": "env-v3",
+        "engine": "test-engine",
+        "generator": "generator-v2",
+        "schema": "obs-v2",
+        "schedule": SCHEDULE_ROTATE,
+        "cursor": 0,
+        "seed_range": list(seed_range),
+        "opponent": opponent,
+        "dimensions": dict(OBSERVATION_DIMENSIONS),
+    }
+
+
+def _gate_metadata(seed_range: tuple[int, int]) -> EvaluationMetadata:
+    return EvaluationMetadata.from_mapping(
+        _environment_metadata(seed_range, "idle-v1"),
+        evaluation=EvaluationSettings(policy=EVALUATION_POLICY_V2, device="cpu"),
+    )
+
+
 def _scheduled_client(
     observation: Observation,
     game_turns: list[int],
@@ -1226,8 +1530,10 @@ def _scheduled_client(
         def __exit__(self, *exc_info: object) -> None:
             return None
 
-        def create(self, *args: object, **kwargs: object) -> dict:
-            return {"schedule": "rotate"}
+        def create(
+            self, batch_size: int, seed_range: tuple[int, int], opponent: str, **kwargs: object
+        ) -> dict:
+            return _environment_metadata(seed_range, opponent)
 
         def reset(self, ids: object) -> list[Episode]:
             episodes = []
@@ -1306,10 +1612,10 @@ def _two_turn_client(observation: Observation) -> type:
             return None
 
         def create(
-            self, batch_size: int, seed_range: tuple[int, int], *args: object, **kwargs: object
+            self, batch_size: int, seed_range: tuple[int, int], opponent: str, **kwargs: object
         ) -> dict:
             self.seed = seed_range[0]
-            return {"schedule": "rotate"}
+            return _environment_metadata(seed_range, opponent)
 
         def reset(self, ids: object) -> list[Episode]:
             episodes = []
@@ -1382,7 +1688,7 @@ def _evaluation_result(
         EvaluationOutcome(index // 2, index % 2, reward, 100, END_GAME_FINISHED, 1)
         for index, reward in enumerate(rewards)
     )
-    return EvaluationResult(outcomes, {}, rejected_actions)
+    return EvaluationResult(outcomes, _gate_metadata((0, (len(outcomes) + 1) // 2)), rejected_actions)
 
 
 def _binomial_tail_at_least(wins: int, games: int, probability: float) -> float:
