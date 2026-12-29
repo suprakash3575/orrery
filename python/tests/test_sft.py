@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import random
 import re
-from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -30,6 +29,7 @@ from orrery.llm.sequence import build_training_sequence
 from orrery.llm.sft import seed_everything
 from orrery.llm.sft_config import load_config, parse_config
 from orrery.llm.tensors import to_tensors
+from orrery.llm.Timers import Timers
 
 if TYPE_CHECKING:
     from transformers import Qwen3ForCausalLM
@@ -331,14 +331,6 @@ def test_answer_only_loss_and_gradients_match_full_model(tiny):
         )
 
 
-class NoTimer:
-    def reset(self):
-        self.seconds = {}
-
-    def phase(self, name):
-        return nullcontext()
-
-
 @pytest.fixture
 def cfg():
     return load_config(TINY_CONFIG)[0]
@@ -377,7 +369,7 @@ def test_accumulated_gradients_match_one_batch(tiny, cfg):
     def gradients(groups):
         tiny.zero_grad(set_to_none=True)
         batches = [make_batch(group, pad_id=0) for group in groups]
-        loss = sft.accumulate_gradients(tiny, batches, cfg, NoTimer())
+        loss = sft.accumulate_gradients(tiny, batches, cfg, Timers("cpu", enabled=False))
         # Clearing gradients in place must not overwrite the first result.
         return loss, [p.grad.clone() for p in tiny.parameters()]
 
@@ -394,7 +386,8 @@ def test_loss_falls_on_two_examples(tiny, cfg):
     steps = 40
     scheduler = make_scheduler(optimizer, cfg, total=steps)
     results = [
-        sft.train_update(tiny, optimizer, scheduler, update, 0, cfg, NoTimer(), "test") for _ in range(steps)
+        sft.train_update(tiny, optimizer, scheduler, update, 0, cfg, Timers("cpu", enabled=False), "test")
+        for _ in range(steps)
     ]
     first = results[0]
     assert first.real_tokens == sum(e.length for e in update)
@@ -410,7 +403,9 @@ def test_optimizer_weights_stay_fp32(tiny, cfg):
     cfg = replace(cfg, precision="bf16")
     optimizer = make_optimizer(tiny, cfg)
     scheduler = make_scheduler(optimizer, cfg, total=3)
-    sft.train_update(tiny, optimizer, scheduler, [make_example("ab", "c")], 0, cfg, NoTimer(), "test")
+    sft.train_update(
+        tiny, optimizer, scheduler, [make_example("ab", "c")], 0, cfg, Timers("cpu", enabled=False), "test"
+    )
     assert all(p.dtype == torch.float32 for p in tiny.parameters())
     assert all(state["exp_avg"].dtype == torch.float32 for state in optimizer.state.values())
 
@@ -423,7 +418,16 @@ def test_invalid_values_stop_before_the_step(tiny, cfg, monkeypatch, bad, limit)
     scheduler = make_scheduler(optimizer, cfg, total=3)
 
     def step():
-        sft.train_update(tiny, optimizer, scheduler, [make_example("ab", "c")], 0, cfg, NoTimer(), "test")
+        sft.train_update(
+            tiny,
+            optimizer,
+            scheduler,
+            [make_example("ab", "c")],
+            0,
+            cfg,
+            Timers("cpu", enabled=False),
+            "test",
+        )
 
     step()  # Give AdamW real history to protect.
     before = deepcopy((tiny.state_dict(), optimizer.state_dict(), scheduler.state_dict()))
@@ -460,7 +464,7 @@ def test_missing_gradients_are_distinct_from_zero_gradients(tiny):
 def test_clipping_uses_the_whole_update_and_reports_original_norm(tiny, cfg, limit):
     update = [make_example("ab", "c"), make_example("abcd", "ef")]
     # Get the unmodified gradients from a single batch for comparison.
-    sft.accumulate_gradients(tiny, [make_batch(update, pad_id=0)], cfg, NoTimer())
+    sft.accumulate_gradients(tiny, [make_batch(update, pad_id=0)], cfg, Timers("cpu", enabled=False))
     original = total_grad_norm(tiny)
     assert 1 < original < 1000
     scale = 1 / original if limit == 1 else 1
@@ -477,6 +481,51 @@ def test_clipping_uses_the_whole_update_and_reports_original_norm(tiny, cfg, lim
         observed.extend(p.grad.clone() for p in tiny.parameters())
 
     optimizer.register_step_pre_hook(capture_gradients)
-    result = sft.train_update(tiny, optimizer, scheduler, update, 0, cfg, NoTimer(), "test")
+    result = sft.train_update(
+        tiny, optimizer, scheduler, update, 0, cfg, Timers("cpu", enabled=False), "test"
+    )
     assert result.grad_norm == pytest.approx(original, rel=1e-5)
     torch.testing.assert_close(observed, expected, rtol=1e-4, atol=1e-6)
+
+
+def test_update_times_all_phases_and_resets(tiny, cfg, monkeypatch):
+    timer = Timers("cpu", enabled=True)
+    readings = iter(range(100))
+    monkeypatch.setattr("orrery.llm.Timers.time.perf_counter", lambda: next(readings))
+    optimizer = make_optimizer(tiny, cfg)
+    scheduler = make_scheduler(optimizer, cfg, total=2)
+    update = [make_example("ab", "c")]
+    for _ in range(2):
+        result = sft.train_update(tiny, optimizer, scheduler, update, 0, cfg, timer, "test")
+        assert result.seconds == dict.fromkeys(Timers.PHASES, 1.0)
+    with timer.phase("forward"):
+        pass
+    assert timer.seconds["forward"] == 2.0
+    assert result.seconds["forward"] == 1.0
+
+
+@pytest.mark.parametrize("device", ["cuda:1", "mps"])
+def test_timer_waits_before_each_reading_only_when_enabled(device, monkeypatch):
+    events = []
+
+    def wait(*args):
+        events.append(("wait", args))
+
+    def read():
+        events.append("read")
+        return 1.0
+
+    monkeypatch.setattr(torch.cuda, "synchronize", wait)
+    monkeypatch.setattr(torch.mps, "synchronize", wait)
+    monkeypatch.setattr("orrery.llm.Timers.time.perf_counter", read)
+    timer = Timers(device, enabled=False)
+    with timer.phase("forward"):
+        events.append("work")
+    assert events == ["work"]
+    assert timer.seconds == dict.fromkeys(Timers.PHASES, 0.0)
+
+    events.clear()
+    with Timers(device, enabled=True).phase("forward"):
+        events.append("work")
+    sync = ("wait", (torch.device(device),) if device.startswith("cuda") else ())
+    assert events == [sync, "read", "work", sync, "read"]
