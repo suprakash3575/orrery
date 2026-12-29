@@ -21,7 +21,7 @@ import torch
 
 from .adamw import clip_gradients, total_grad_norm
 from .data import Batch, Example, fill_batches
-from .loss import answer_logits, graded_tokens, summed_answer_loss
+from .loss import answer_logits, graded_tokens_count, summed_answer_loss
 from .sft_config import RunConfig
 from .tensors import to_tensors
 
@@ -68,12 +68,13 @@ def accumulate_gradients(
     model: Qwen3ForCausalLM, batches: list[Batch], cfg: RunConfig, timer: PhaseTimer
 ) -> torch.Tensor:
     """Add every batch's share of the update's loss to the gradients."""
+
     # Each answer token, including the end token, gets an equal vote.
     # Suppose 2 tokens have a total penalty of 4 and 6 more have a total
     # of 6. The mean loss across all 8 tokens is 4/8 + 6/8 = 1.25.
     # Averaging the two batch means would give each token in the first
     # batch three times the influence of a token in the second.
-    update_graded = graded_tokens(batches)
+    update_graded = graded_tokens_count(batches)
     if not update_graded:
         raise ValueError("an update has no graded tokens")
 
@@ -132,6 +133,7 @@ def train_update(
     where: str,
 ) -> UpdateResult:
     """Train on one update's examples: batch them, accumulate, check, step."""
+
     timer.reset()
 
     with timer.phase("batching"):
@@ -176,6 +178,6 @@ def train_update(
         learning_rate=learning_rate,
         real_tokens=sum(b.real_tokens for b in batches),
         padding_tokens=sum(b.padding_tokens for b in batches),
-        graded_tokens=graded_tokens(batches),
+        graded_tokens=graded_tokens_count(batches),
         seconds=dict(timer.seconds),
     )

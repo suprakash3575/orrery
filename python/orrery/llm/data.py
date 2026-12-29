@@ -73,6 +73,7 @@ class Batch:
     loss_mask: list[list[int]]  # 1 on the move and end token, 0 elsewhere, padding included
     real_tokens: int  # tokens from examples (1.5)
     padding_tokens: int  # tokens added to fill rows (1.5)
+    graded_tokens: int  # move tokens and one end token per example, excluding padding
 
 
 def load_examples(split: CheckedSplit, tokenizer: Any) -> list[Example]:
@@ -149,6 +150,7 @@ def make_batch(examples: list[Example], pad_id: int) -> Batch:
     width = max(e.length for e in examples)
     # width = max(5, 4) = 5: every row will be 5 tokens long.
     ids, attention, loss = [], [], []
+    graded = 0
     for e in examples:
         pad = width - e.length
         # A: pad = 5 - 5 = 0, nothing added.
@@ -162,13 +164,24 @@ def make_batch(examples: list[Example], pad_id: int) -> Batch:
         attention.append([1] * e.length + [0] * pad)
         # A: [1]*5 + [0]*0     = [1, 1, 1, 1, 1]
         # B: [1]*4 + [0]*1     = [1, 1, 1, 1, 0]   the model never reads the filler
-        loss.append([0] * e.first_answer_token + [1] * e.answer_length + [0] * pad)
+        answer_length = e.answer_length
+        loss.append([0] * e.first_answer_token + [1] * answer_length + [0] * pad)
         # A: [0]*3 + [1]*2 + [0]*0 = [0, 0, 0, 1, 1]
         # B: [0]*2 + [1]*2 + [0]*1 = [0, 0, 1, 1, 0]   graded on m and E only
+        # We already know how many ones we added. Save the count so training
+        # can skip reading the mask again. A and B contribute 2 + 2 = 4.
+        graded += answer_length
     real = sum(e.length for e in examples)
     # real = 5 + 4 = 9 tokens from the examples.
     # padding = width × rows - real = 5 × 2 - 9 = 1 filler token.
-    return Batch(ids, attention, loss, real, width * len(examples) - real)
+    return Batch(
+        input_ids=ids,
+        attention_mask=attention,
+        loss_mask=loss,
+        real_tokens=real,
+        padding_tokens=width * len(examples) - real,
+        graded_tokens=graded,
+    )
 
 
 def fill_batches(examples: list[Example], token_budget: int, pad_id: int) -> list[Batch]:
