@@ -1,5 +1,5 @@
 # Run the full verification block from AGENTS.md on every push to any branch:
-# Go formatting, build, vet, and tests, then the Python tests. `make check` is
+# Go formatting, build, vet, and tests, then Python tests and lint. `make check` is
 # the single definition of that block, so CI and a local run cannot drift
 # apart. A pull request shows the result of its branch's latest push, so a
 # separate pull_request trigger would only run the same checks twice.
@@ -20,6 +20,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Lint needs the common ancestor of this branch and main.
+          fetch-depth: 0
 
       # The Go version comes from go.mod, so CI always builds with the same
       # toolchain the module declares.
@@ -37,5 +40,11 @@ jobs:
 
       # Tests marked `acceptance` are long-running baselines that pyproject.toml
       # excludes by default; they still run only when requested explicitly.
+      # Run the remaining checks after a failure so we still see Python
+      # test and lint results. Make returns a failure if any check failed.
       - name: Run make check
-        run: make check
+        env:
+          # On main, origin/main already points at this push. Compare with
+          # the previous tip so we check every commit in the push.
+          LINT_BASE: ${{ github.ref == 'refs/heads/main' && github.event.before || '' }}
+        run: make --keep-going check
