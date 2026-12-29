@@ -15,7 +15,7 @@ import contextlib
 import math
 import random
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
 import torch
 
@@ -27,6 +27,8 @@ from .tensors import to_tensors
 
 if TYPE_CHECKING:
     from transformers import Qwen3ForCausalLM
+
+    from .Timers import Timers
 
 
 def seed_everything(seed: int) -> None:
@@ -43,18 +45,6 @@ def seed_everything(seed: int) -> None:
     torch.manual_seed(seed)  # the CPU, and every MPS or CUDA device
 
 
-# A Protocol describes what the caller must provide. A test can supply a
-# timer that simply runs each block without measuring how long it takes.
-class PhaseTimer(Protocol):
-    """The measurements the training step expects from its caller."""
-
-    seconds: dict[str, float]
-
-    def reset(self) -> None: ...
-
-    def phase(self, name: str) -> contextlib.AbstractContextManager[None]: ...
-
-
 def autocast(cfg: RunConfig) -> contextlib.AbstractContextManager:
     # PyTorch can use 16-bit numbers (bf16) for selected calculations to
     # save memory. The stored weights keep their full 32-bit precision.
@@ -65,7 +55,7 @@ def autocast(cfg: RunConfig) -> contextlib.AbstractContextManager:
 
 
 def accumulate_gradients(
-    model: Qwen3ForCausalLM, batches: list[Batch], cfg: RunConfig, timer: PhaseTimer
+    model: Qwen3ForCausalLM, batches: list[Batch], cfg: RunConfig, timer: Timers
 ) -> torch.Tensor:
     """Add every batch's share of the update's loss to the gradients."""
 
@@ -129,7 +119,7 @@ def train_update(
     update: list[Example],
     pad_id: int,
     cfg: RunConfig,
-    timer: PhaseTimer,
+    timer: Timers,
     where: str,
 ) -> UpdateResult:
     """Train on one update's examples: batch them, accumulate, check, step."""
