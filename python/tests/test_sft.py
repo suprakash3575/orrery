@@ -29,7 +29,7 @@ from orrery.llm.sequence import build_training_sequence
 from orrery.llm.sft import seed_everything
 from orrery.llm.sft_config import load_config, parse_config
 from orrery.llm.tensors import to_tensors
-from orrery.llm.Timers import Timers
+from orrery.llm.timers import Timers
 
 if TYPE_CHECKING:
     from transformers import Qwen3ForCausalLM
@@ -491,7 +491,7 @@ def test_clipping_uses_the_whole_update_and_reports_original_norm(tiny, cfg, lim
 def test_update_times_all_phases_and_resets(tiny, cfg, monkeypatch):
     timer = Timers("cpu", enabled=True)
     readings = iter(range(100))
-    monkeypatch.setattr("orrery.llm.Timers.time.perf_counter", lambda: next(readings))
+    monkeypatch.setattr("orrery.llm.timers.time.perf_counter", lambda: next(readings))
     optimizer = make_optimizer(tiny, cfg)
     scheduler = make_scheduler(optimizer, cfg, total=2)
     update = [make_example("ab", "c")]
@@ -517,7 +517,7 @@ def test_timer_waits_before_each_reading_only_when_enabled(device, monkeypatch):
 
     monkeypatch.setattr(torch.cuda, "synchronize", wait)
     monkeypatch.setattr(torch.mps, "synchronize", wait)
-    monkeypatch.setattr("orrery.llm.Timers.time.perf_counter", read)
+    monkeypatch.setattr("orrery.llm.timers.time.perf_counter", read)
     timer = Timers(device, enabled=False)
     with timer.phase("forward"):
         events.append("work")

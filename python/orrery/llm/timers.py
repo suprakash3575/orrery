@@ -1,4 +1,3 @@
-# ruff: noqa: N999
 """Measure the five parts of one SFT weight update."""
 
 import time

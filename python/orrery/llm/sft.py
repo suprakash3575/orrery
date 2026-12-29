@@ -28,7 +28,7 @@ from .tensors import to_tensors
 if TYPE_CHECKING:
     from transformers import Qwen3ForCausalLM
 
-    from .Timers import Timers
+    from .timers import Timers
 
 
 def seed_everything(seed: int) -> None:
