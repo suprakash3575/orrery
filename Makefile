@@ -50,7 +50,7 @@ SFT_RUN_DIRS = $(sort $(abspath $(wildcard $(RUNS))))
 # RUFF_PATHS="orrery/llm/models.py tests/test_models.py".
 RUFF_PATHS ?= .
 
-.PHONY: help sim arena arena-help arena-linux env smoke train train-4p random-baseline diagnose control-center exp-preflight exp-smoke exp-smoke-gpu exp-run exp-status exp-analyze botcheck sft-check python-test python-lint format-check build vet test race check
+.PHONY: help sim arena arena-help arena-linux env smoke train train-4p random-baseline diagnose control-center exp-preflight exp-smoke exp-smoke-gpu exp-run exp-status exp-analyze botcheck sft-check python-test python-lint python-lint-check format-check build vet test race check
 
 help:
 	@printf '%s\n' \
@@ -86,12 +86,13 @@ help:
 		'Verify the repository:' \
 		'  python-test   Run the Python client and controller tests' \
 		'  python-lint   Fix what ruff can and report the rest (RUFF_PATHS="files", default: all)' \
+		'  python-lint-check  Check changed Python files with Ruff without editing them' \
 		'  format-check  List unformatted Go files and fail if any exist' \
 		'  build         Build every Go package' \
 		'  vet           Run Go static analysis' \
 		'  test          Run every Go test' \
 		'  race          Run every Go test with the race detector' \
-		'  check         Run format-check, build, vet, and test'
+		'  check         Run Go checks, Python tests and Python lint'
 
 sim:
 	$(GO) run ./cmd/sim
@@ -216,6 +217,22 @@ python-lint:
 	$(UV) run ruff format $(RUFF_PATHS) || status=1; \
 	exit $$status
 
+# Many older files still have lint errors. Check every Python file changed
+# since this branch split from main, including local edits to tracked files.
+# Use null separators so a space in a filename cannot split it into two paths.
+python-lint-check: SHELL := /bin/bash
+python-lint-check:
+	@set -eo pipefail; cd python; \
+	base="$${LINT_BASE:-}"; \
+	if [ -z "$$base" ]; then \
+		base=$$(git merge-base origin/main HEAD); \
+	fi; \
+	changed_python_files() { \
+		git diff --relative --name-only --diff-filter=ACMRT -z "$$base" -- '*.py' '*.pyi'; \
+	}; \
+	changed_python_files | xargs -0 -r $(UV) run ruff check --no-fix --; \
+	changed_python_files | xargs -0 -r $(UV) run ruff format --check --
+
 format-check:
 	@files="$$($(GOFMT) -l .)"; \
 	if [ -n "$$files" ]; then \
@@ -235,4 +252,4 @@ test:
 race:
 	$(GO) test -race ./...
 
-check: format-check build vet test python-test
+check: format-check build vet test python-test python-lint-check

@@ -289,13 +289,24 @@ together for each weight change.
 make check
 ```
 
-`make check` verifies formatting, builds every Go package, runs `go vet`, and
-runs every Go test plus the fast Python suite. The Python tests can also be run
-separately:
+`make check` checks Go formatting, builds every Go package, runs `go vet`,
+and runs the Go and fast Python tests. It also runs Ruff on Python files
+changed since this branch split from `origin/main`. On pushes to `main`,
+GitHub Actions checks the files changed by that push. CI runs
+`make --keep-going check` so a Go failure still leaves you with Python
+test and lint results. Any failed check fails the workflow.
+
+Run the Python checks separately with these commands.
 
 ```bash
 make python-test
+make python-lint-check
 ```
+
+`make python-lint-check` reports lint and formatting problems without editing
+files. It includes local edits to tracked files. Stage new files for Git to
+include them. To fix a specific file, run a command like
+`make python-lint RUFF_PATHS="orrery/llm/adamw.py"`.
 
 Two longer checks are kept separate:
 

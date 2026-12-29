@@ -23,13 +23,8 @@ def answer_logits(model: Qwen3ForCausalLM, tensors: TensorBatch) -> tuple[torch.
     and its end token are graded. So the model's body runs on everything, and
     its last layer, which makes the logits, runs on the graded positions only.
 
-    Example: one row, with a prompt of 2 tokens and an answer of 2.
-        position     0   1   2   3
-        token        5   6   7   8
-        loss_mask    0   0   1   1
-    The model has read 5 6 when it predicts the 7, and 5 6 7 when it predicts
-    the 8. So the 7 is scored at position 1 and the 8 at position 2, and the
-    result is 2 rows of logits with targets [7, 8].
+    For example, after reading prompt tokens 5 and 6, the model predicts
+    move token 7. After reading 7, it predicts end token 8.
     """
 
     # Batches are padded on the right, so each row's real tokens sit at
@@ -42,24 +37,41 @@ def answer_logits(model: Qwen3ForCausalLM, tensors: TensorBatch) -> tuple[torch.
         use_cache=False,
     ).last_hidden_state  # (rows, columns, hidden size)
 
-    # hidden[t] is the model's summary after reading token t, so it predicts
-    # token t + 1. Drop the last state (it predicts past the end) and the
-    # first token (nothing predicts it), and index i of both now lines up.
-    # Using hidden[:, 1:] instead would grade the model on a token it has
-    # already read.
+    # Pair each state with the NEXT token, before the model has seen that token.
+    # The first ":" keeps every row. The second slice selects token positions.
+    # In this example from TensorBatch, h1 is the state after reading [5, 6].
+    # Each h stands for a whole vector (64 numbers in the tiny model).
+    #
+    #                  board   separator   move    end    padding
+    # input_ids            5           6      7      8          8
+    # hidden              h0          h1     h2     h3         h4
+    # loss_mask        False       False   True   True      False
+
+    # Drop h4 because the row has no next token for it to predict.
+    # states = [h0, h1, h2, h3]
     states = hidden[:, :-1]
+
+    # Skip the first token. Now h0 predicts 6, h1 predicts 7, and so on.
+    # targets = [6, 7, 8, 8]
     targets = tensors.input_ids[:, 1:]
+
+    # Skip the first mask entry too, so each flag stays with its target.
+    # Grade the move (7) and end token (first 8). Ignore padding (last 8).
+    # graded = [False, True, True, False]
     graded = tensors.loss_mask[:, 1:]
 
-    # Indexing with a true/false mask keeps the graded positions only and
-    # joins the rows: (graded tokens, hidden size).
+    # states[graded] selects h1 and h2, the two states used to predict the answer.
+    # The output layer (lm_head) turns each state into one raw score (logit)
+    # per possible next token. With 1,000 tokens in the vocabulary, the shape
+    # goes from [2, 64] to [2, 1000]. The correct token IDs are [7, 8].
     logits = model.lm_head(states[graded])  # (graded tokens, vocabulary)
     return logits, targets[graded]
 
 
 def summed_answer_loss(logits: torch.Tensor, targets: torch.Tensor) -> tuple[torch.Tensor, int]:
     """Return the total penalty and number of graded tokens in this batch."""
-    # There is one target ID per graded position, including each end token.
+    # answer_logits() already filtered out the prompt and padding. In the
+    # example above, numel() counts 2 tokens in [7, 8] (the move and its end).
     graded = targets.numel()
     if graded == 0:
         raise ValueError("a batch has no graded tokens")
@@ -69,7 +81,6 @@ def summed_answer_loss(logits: torch.Tensor, targets: torch.Tensor) -> tuple[tor
     return loss_sum, graded
 
 
-def graded_tokens(batches: list[Batch]) -> int:
-    # [1:] matches answer_logits()'s shift. Position 0 is always board,
-    # so it never changes the count; it just keeps the two rules the same.
-    return sum(sum(row[1:]) for batch in batches for row in batch.loss_mask)
+def graded_tokens_count(batches: list[Batch]) -> int:
+    """Count the tokens scored in one update using each batch's saved total."""
+    return sum(batch.graded_tokens for batch in batches)

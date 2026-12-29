@@ -24,7 +24,7 @@ from orrery.llm.adamw import (
     total_grad_norm,
 )
 from orrery.llm.data import Example, make_batch
-from orrery.llm.loss import answer_logits, summed_answer_loss
+from orrery.llm.loss import answer_logits, graded_tokens_count, summed_answer_loss
 from orrery.llm.models import Models, build_tiny_model, load_for_training
 from orrery.llm.sequence import build_training_sequence
 from orrery.llm.sft import seed_everything
@@ -247,6 +247,22 @@ def test_to_tensors_preserves_padded_rows_and_mask_types():
     assert tensors.input_ids.tolist() == batch.input_ids
     assert tensors.attention_mask.tolist() == batch.attention_mask
     assert tensors.loss_mask.tolist() == batch.loss_mask
+
+
+def test_graded_tokens_match_the_targets_across_batches(tiny):
+    # The first batch has two answers of different lengths and some padding.
+    # Each answer includes one end token, even though it shares the padding ID.
+    a = make_example("ab", "c")
+    b = make_example("abcd", "ef")
+    pad_id = AsciiTokenizer.eos_token_id
+    batches = [make_batch([a, b], pad_id), make_batch([a], pad_id)]
+
+    assert [batch.graded_tokens for batch in batches] == [5, 2]
+    assert graded_tokens_count(batches) == 7
+    assert graded_tokens_count([]) == 0
+    for batch in batches:
+        _, targets = answer_logits(tiny, to_tensors(batch, "cpu"))
+        assert batch.graded_tokens == targets.numel()
 
 
 def test_answer_logits_score_the_token_before_each_graded_one(tiny):
