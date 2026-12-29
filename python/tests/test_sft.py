@@ -23,8 +23,10 @@ from orrery.llm.adamw import (
     total_grad_norm,
 )
 from orrery.llm.data import Example, make_batch
+from orrery.llm.generate import Answer
 from orrery.llm.loss import answer_logits, graded_tokens_count, summed_answer_loss
 from orrery.llm.models import Models, build_tiny_model, load_for_training
+from orrery.llm.movematch import count_matches, is_match
 from orrery.llm.sequence import build_training_sequence
 from orrery.llm.sft import seed_everything
 from orrery.llm.sft_config import load_config, parse_config
@@ -235,6 +237,8 @@ def make_example(board: str, move: str) -> Example:
         turn=0,
         input_ids=sequence.input_ids,
         first_answer_token=sequence.first_answer_token,
+        board=board,
+        move=move,
     )
 
 
@@ -529,3 +533,79 @@ def test_timer_waits_before_each_reading_only_when_enabled(device, monkeypatch):
         events.append("work")
     sync = ("wait", (torch.device(device),) if device.startswith("cuda") else ())
     assert events == [sync, "read", "work", sync, "read"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "move", "expected"),
+    [
+        (Answer("hold", stopped=True), "hold", True),
+        (Answer("hold", stopped=False), "hold", False),  # no end token
+        (Answer("2>5 4", stopped=True), "2>5 4", True),
+        (Answer("2>5 3", stopped=True), "2>5 4", False),  # wrong ship count
+        (Answer("2>5 4 ", stopped=True), "2>5 4", False),  # trailing space
+    ],
+)
+def test_move_match_is_exact_text(answer, move, expected):
+    assert is_match(answer, move) is expected
+
+
+def test_count_matches_scores_a_missed_launch_against_both_totals():
+    examples = [make_example("a", "hold"), make_example("b", "2>5 4")]
+    score = count_matches(examples, [Answer("hold", True), Answer("hold", True)])
+    assert score.overall_match_rate == 0.5
+    assert score.launch_match_rate == 0.0
+
+
+def test_count_matches_counts_each_board_once_even_with_multiple_launches():
+    launches = "0>9 1\n3>7 11"
+    examples = [make_example("a", launches), make_example("b", "2>5 4"), make_example("c", "hold")]
+    # Board B has the right text but ran out of tokens before writing the end token.
+    answers = [Answer(launches, True), Answer("2>5 4", False), Answer("hold", True)]
+    score = count_matches(examples, answers)
+    assert (score.exact_matches, score.total_moves) == (2, 3)
+    assert (score.exact_launch_matches, score.teacher_launch_moves) == (1, 2)
+    assert score.launch_match_rate == 0.5
+
+
+def test_count_matches_rejects_empty_examples():
+    with pytest.raises(ValueError, match="at least one example"):
+        count_matches([], [])
+
+
+@pytest.mark.parametrize("answer_count", [1, 3], ids=["missing-answer", "extra-answer"])
+def test_count_matches_requires_one_answer_per_board(answer_count):
+    examples = [make_example("a", "hold"), make_example("b", "hold")]
+    with pytest.raises(ValueError):
+        count_matches(examples, [Answer("hold", True)] * answer_count)
+
+
+def test_launch_turn_match_leaves_out_holds():
+    examples = [make_example("a", "hold"), make_example("b", "hold"), make_example("c", "2>5 4")]
+    answers = [Answer("hold", True), Answer("hold", True), Answer("2>5 4", True)]
+    m = count_matches(examples, answers)
+    assert (m.exact_matches, m.total_moves) == (3, 3)
+    assert (m.exact_launch_matches, m.teacher_launch_moves) == (1, 1)
+
+
+def test_launch_match_rate_is_none_without_launch_turns():
+    m = count_matches([make_example("a", "hold")], [Answer("hold", True)])
+    assert m.overall_match_rate == 1.0
+    assert m.launch_match_rate is None
+
+
+def test_move_match_keeps_file_order_and_counts_teacher_launches(monkeypatch):
+    from orrery.llm import movematch
+
+    groups = []
+
+    def generate(model, tokenizer, boards, cap):
+        groups.append(boards)
+        assert cap == 8
+        return [Answer("hold", True) for _ in boards]
+
+    monkeypatch.setattr(movematch, "generate_moves", generate)
+    examples = [make_example("z", "hold"), make_example("bb", "2>5 4"), make_example("a", "hold")]
+    result = movematch.move_match(None, None, examples, cap=8, boards_per_call=2)
+    assert groups == [["z", "bb"], ["a"]]
+    assert result.overall_match_rate == 2 / 3
+    assert result.launch_match_rate == 0.0
