@@ -50,6 +50,10 @@ class Example:
     input_ids: tuple[int, ...]
     first_answer_token: int  # position of the move's first token
 
+    # Validation generates from the original board and compares exact text.
+    board: str
+    move: str
+
     @property
     def length(self) -> int:
         return len(self.input_ids)
@@ -87,7 +91,13 @@ def load_examples(split: CheckedSplit, tokenizer: Any) -> list[Example]:
             sequence = build_training_sequence(tokenizer, row["board"], row["move"])
             examples.append(
                 Example(
-                    row["seed"], row["seat"], row["turn"], sequence.input_ids, sequence.first_answer_token
+                    seed=row["seed"],
+                    seat=row["seat"],
+                    turn=row["turn"],
+                    input_ids=sequence.input_ids,
+                    first_answer_token=sequence.first_answer_token,
+                    board=row["board"],
+                    move=row["move"],
                 )
             )
     return examples

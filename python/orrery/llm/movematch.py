@@ -1,0 +1,98 @@
+"""How often can the model reproduce the Go teacher's move on its own?
+
+Suppose the teacher holds on three boards and launches on the fourth.
+A model that always writes "hold" gets 3 of 4 moves right (75%). Looking
+only at boards where the teacher launched gives 0 of 1 (0%). We report
+both scores so frequent holds can't hide missed launches.
+"""
+
+from dataclasses import dataclass
+from typing import Any
+
+from .data import Example
+from .generate import Answer, generate_moves
+
+HOLD = "hold"  # textplay.HoldText in Go
+
+
+@dataclass(frozen=True)
+class MoveMatch:
+    """Count each board once, even if its move launches several fleets."""
+
+    exact_matches: int  # Complete answers that match the teacher character for character.
+    total_moves: int  # All boards, including those where the model ran out of tokens.
+    exact_launch_matches: int  # Whole moves copied correctly when the teacher launched.
+    teacher_launch_moves: int  # Boards where the teacher launched at least one fleet.
+
+    @property
+    def overall_match_rate(self) -> float:
+        return self.exact_matches / self.total_moves
+
+    @property
+    def launch_match_rate(self) -> float | None:
+        # If the teacher always held, we'd be dividing 0 by 0. None tells
+        # the caller there were no launches to score. A score of 0% means
+        # the teacher did launch and the model missed every such move.
+        if self.teacher_launch_moves == 0:
+            return None
+        return self.exact_launch_matches / self.teacher_launch_moves
+
+
+def is_match(answer: Answer, move: str) -> bool:
+    """Did the model finish the move and write exactly what the teacher wrote?"""
+    # If the limit cut the answer off after "hold", we don't know whether
+    # the model would have kept writing. Even a finished "hold " misses
+    # because the extra space changes the text.
+    return answer.stopped and answer.text == move
+
+
+def count_matches(examples: list[Example], answers: list[Answer]) -> MoveMatch:
+    """Count exact matches across all boards and on boards where the teacher launched.
+
+    Supply one answer per example, in the same order. Each board counts
+    once. A match requires the model to write the teacher's move exactly,
+    including spaces, and finish with the end token.
+
+    The returned MoveMatch keeps both counts and totals. For example, if
+    the teacher plays "hold" and then "2>5 4" and the model finishes both
+    moves with "hold", it scores 1 of 2 overall and 0 of 1 on launches.
+    If the teacher always holds, launch_match_rate is None.
+
+    Raises ValueError if examples is empty or the lists differ in length.
+    """
+    if not examples:
+        raise ValueError("move match needs at least one example")
+
+    # A missing answer must be reported. Ordinary zip would stop at the
+    # shorter list and silently leave some boards out of the comparison.
+    exact_matches = exact_launch_matches = teacher_launch_moves = 0
+    for example, answer in zip(examples, answers, strict=True):
+        hit = is_match(answer, example.move)
+        exact_matches += hit  # Python adds 1 for True and 0 for False.
+        # Use the teacher's move to decide which boards count here.
+        # If the model holds instead of launching, that miss still counts.
+        if example.move != HOLD:
+            teacher_launch_moves += 1
+            exact_launch_matches += hit
+    return MoveMatch(
+        exact_matches=exact_matches,
+        total_moves=len(examples),
+        exact_launch_matches=exact_launch_matches,
+        teacher_launch_moves=teacher_launch_moves,
+    )
+
+
+def move_match(
+    model: Any, tokenizer: Any, examples: list[Example], cap: int, boards_per_call: int
+) -> MoveMatch:
+    """Show the model only the boards. Keep the teacher's moves for scoring."""
+    if boards_per_call < 1:
+        raise ValueError("boards_per_call must be positive")
+    # Smaller groups use less memory. With five boards and two per call,
+    # we send [A, B], [C, D], then [E]. Appending in that order keeps
+    # each answer lined up with its teacher move when we score all five.
+    answers: list[Answer] = []
+    for start in range(0, len(examples), boards_per_call):
+        group = examples[start : start + boards_per_call]
+        answers += generate_moves(model, tokenizer, [e.board for e in group], cap)
+    return count_matches(examples, answers)
