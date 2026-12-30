@@ -273,7 +273,7 @@ With a checked training split, run this from `python/` to measure padding
 before training.
 
 ```bash
-uv run --group llm python -m scripts.sft_batches ../runs/o2/reports/train/split-report.json \
+uv run --group llm python -m scripts.sft_batches ../runs/datasets/teacher-v1/reports/train/split-report.json \
   --seed 1 --window 1000 --tokens-per-update 50000 --token-budget 25000
 ```
 
@@ -285,17 +285,24 @@ together for each weight change.
 
 ## Train on the teacher's moves
 
-Run these commands from the repository root. The split reports record
-absolute paths, so repeat both checks if you moved the datasets or copied
-them to another machine.
+Keep teacher examples in `runs/datasets/teacher-v1/`, with one directory
+per lineup under `train/` and `validation/`. Each check writes its split
+report under `reports/train/` or `reports/validation/` in the same dataset.
+Run these commands from the repository root. Repeat both checks after
+moving a dataset to refresh the absolute paths in the reports.
 
 ```bash
-make sft-check SPLIT=train RUNS="runs/o2/train/*"
-make sft-check SPLIT=validation RUNS="runs/o2/validation/*"
-make sft-train CONFIG=configs/o3/tiny.toml
+make sft-check SPLIT=train
+make sft-check SPLIT=validation
+make sft-train CONFIG=configs/sft/tiny.toml
 ```
 
-The [tiny configuration](configs/o3/tiny.toml) runs a small model on the
+For a different dataset, pass `SFT_DATASET=runs/datasets/teacher-v2` to
+both checks and point `train_report` and `validation_report` in the training
+configuration at the new reports. Existing `RUNS` and `SFT_OUT` overrides
+still work for custom layouts.
+
+The [tiny configuration](configs/sft/tiny.toml) runs a small model on the
 CPU for up to three weight updates. It then scores the first 16 validation
 boards, eight at a time. This short run checks that the training loop works.
 
@@ -304,9 +311,9 @@ validation progress. Update numbers in `updates.csv` start at zero, so
 the first row corresponds to 1 of 3 completed updates. Progress goes to
 standard error and the final best epoch summary goes to standard output.
 
-The trainer creates `runs/tiny/` and refuses to overwrite an existing folder.
-For another run, choose a new `out_dir` in the configuration. Relative paths
-are resolved from the configuration file's directory.
+The trainer creates `runs/sft/tiny-001/` and refuses to overwrite an existing
+folder. For another run, change `out_dir` to `../../runs/sft/tiny-002`.
+Relative paths are resolved from the configuration file's directory.
 
 | File | What it records |
 |---|---|

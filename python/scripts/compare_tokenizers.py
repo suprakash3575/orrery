@@ -15,10 +15,10 @@ with the one the 0.6B tokenizer builds:
 
 It prints one line per tokenizer and a verdict, and exits with status 0 if
 every tokenizer agrees on every example, or 1 if any differs. Run it from the
-python/ directory with the `llm` dependency group, on the pilot's sampled
-runs:
+python/ directory with the `llm` dependency group, for example on the
+teacher's training runs:
 
-    uv run --group llm python -m scripts.compare_tokenizers ../runs/o2/pilot/sampled/*
+    uv run --group llm python -m scripts.compare_tokenizers ../runs/datasets/teacher-v1/train/*
 """
 
 from __future__ import annotations

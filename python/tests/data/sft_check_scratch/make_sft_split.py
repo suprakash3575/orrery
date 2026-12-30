@@ -10,7 +10,7 @@ Run from python/, then from the repository root:
 
 It writes <root>/train/<lineup>/ for each lineup. <root> must be new or
 empty: the script never deletes anything, so a mistyped path such as
-runs/o2 can't erase real data.
+runs/datasets/teacher-v1 can't erase real data.
 """
 
 import hashlib
@@ -23,7 +23,7 @@ from scripts.check_sft_split import GAME_MIX
 
 root = Path(sys.argv[1])
 # Refuse anything already holding files, rather than clearing it. Example:
-# runs/o2 holds the real train and validation runs and their reports, and
+# runs/datasets/teacher-v1 holds the real train and validation runs and their reports, and
 # clearing it to write six sample runs would lose them all.
 if root.exists() and (not root.is_dir() or any(root.iterdir())):
     sys.exit(f"{root} is not a new or empty directory; give one, so nothing in it is lost")

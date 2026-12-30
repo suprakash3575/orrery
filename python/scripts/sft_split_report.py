@@ -78,7 +78,7 @@ class LineupRun:
     # name is the lineup's short label, such as "v2|random|random".
     name: str
     # directory is the run directory as given on the command line, such as
-    # "runs/o2/train/v2-r-r". Text, not a Path, so it can be written to JSON.
+    # "train/v2-r-r". Text, not a Path, so it can be written to JSON.
     directory: str
     # examples_sha256 is the hex SHA-256 of the examples.jsonl this check
     # accepted for the lineup: its manifest's examples_sha256, which the check
@@ -128,7 +128,7 @@ def write_split_report(out_dir: Path, report: SplitReport) -> None:
     """Write split-report.json and split-report.md into out_dir.
 
     out_dir is created if it does not exist yet: on the first check of a
-    split, runs/o2/reports/train/ is not there.
+    split, reports/train/ is not there.
 
     Both files are written whether the check passed or failed, replacing any
     earlier report, so they always describe the latest check. Each file is
