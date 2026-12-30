@@ -157,17 +157,17 @@ def _check_epoch_result(result: EpochResult) -> None:
     matches = result.move_match_results
     if matches.total_moves <= 0:
         raise ValueError(f"epoch {result.epoch} needs at least one validation move")
-    if not 0 <= matches.exact_matches <= matches.total_moves:
+    if not 0 <= matches.matched_moves <= matches.total_moves:
         raise ValueError(f"epoch {result.epoch} has an invalid number of exact matches")
     if not 0 <= matches.teacher_launch_moves <= matches.total_moves:
         raise ValueError(f"epoch {result.epoch} has an invalid number of teacher launches")
-    if not 0 <= matches.exact_launch_matches <= matches.teacher_launch_moves:
+    if not 0 <= matches.matched_teacher_launch_moves <= matches.teacher_launch_moves:
         raise ValueError(f"epoch {result.epoch} has an invalid number of launch matches")
 
     # Every match is either a launch or a hold. With 10 holds on 20 boards,
     # 15 matches and no launch matches would require 15 correct holds.
     hold_moves = matches.total_moves - matches.teacher_launch_moves
-    hold_matches = matches.exact_matches - matches.exact_launch_matches
+    hold_matches = matches.matched_moves - matches.matched_teacher_launch_moves
     if not 0 <= hold_matches <= hold_moves:
         raise ValueError(f"epoch {result.epoch} has an invalid number of hold matches")
 

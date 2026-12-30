@@ -57,8 +57,8 @@ class RunResultWriter:
                 (
                     "epoch",
                     "validation_loss",
-                    "move_match",
-                    "move_match_launch_turns",
+                    "move_match_rate",
+                    "teacher_launch_move_match_rate",
                     "examples",
                     "launch_examples",
                     "train_seconds",
@@ -140,7 +140,12 @@ class RunResultWriter:
                 "epoch": best.epoch,
                 "validation_loss": best.validation_loss,
                 **asdict(matches),
-                "move_match": matches.overall_match_rate,
-                "launch_rate": matches.launch_match_rate,
+                # Use the same names as the columns in epochs.csv, so a script
+                # can read either file. The first score covers every board. The
+                # second covers only boards where the teacher launched, and is
+                # null if there were none. For example, copying all 10 holds
+                # but none of 6 launches scores 10/16 = 0.625, then 0/6 = 0.0.
+                "move_match_rate": matches.overall_match_rate,
+                "teacher_launch_move_match_rate": matches.launch_match_rate,
             },
         )

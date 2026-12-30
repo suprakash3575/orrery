@@ -23,7 +23,7 @@ CURRENT_COUNTING = {
 
 
 class SplitRefused(Exception):
-    """The data can't be trained on. The message says why and what to do."""
+    """This data can't be trained on with these settings. The message says why and what to do."""
 
 
 @dataclass(frozen=True)
@@ -105,13 +105,21 @@ def load_examples(split: CheckedSplit, tokenizer: Any) -> list[Example]:
     return examples
 
 
+def _parse_report(data: bytes, path: Path) -> Any:
+    """Name the damaged file, because a JSON error gives only a line and column."""
+    try:
+        return json.loads(data)
+    except ValueError as err:  # Broken JSON, or bytes that aren't text.
+        raise SplitRefused(f"{path} is not valid JSON ({err}); run make sft-check again") from err
+
+
 def read_checked_split(report_path: Path, expected: str) -> CheckedSplit:
     """Return the split only if every check passed and no file changed since."""
 
     # The manifest must describe the report we actually parsed, even if
     # someone replaces it while the trainer is loading the examples.
     report_bytes = report_path.read_bytes()
-    report = json.loads(report_bytes)
+    report = _parse_report(report_bytes, report_path)
     if report.get("passed") is not True:
         raise SplitRefused(f"{report_path}: the split check did not pass")
 
@@ -131,7 +139,8 @@ def read_checked_split(report_path: Path, expected: str) -> CheckedSplit:
     runs = []
     for entry in report["runs"]:
         directory = Path(entry["directory"])
-        check = json.loads((directory / "check-report.json").read_text())
+        check_path = directory / "check-report.json"
+        check = _parse_report(check_path.read_bytes(), check_path)
         if check.get("passed") is not True:
             raise SplitRefused(f"{directory}/check-report.json: the dataset check did not pass")
         # Read the file once, then hash and parse those same bytes. Hashing

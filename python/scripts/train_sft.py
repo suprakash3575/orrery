@@ -2,7 +2,6 @@
 
 import argparse
 import logging
-import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -18,8 +17,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         cfg, config_bytes = load_config(args.config)
+    except (ValueError, OSError) as err:
+        print(f"train_sft: {err}", file=sys.stderr)
+        return 1
+
+    # These errors explain themselves in one line. Let anything else, such as
+    # a ValueError during training, show its traceback so the bug can be found.
+    try:
         best = run(cfg, config_bytes)
-    except (ValueError, OSError, SplitRefused, FloatingPointError, subprocess.CalledProcessError) as err:
+    except (OSError, SplitRefused, FloatingPointError) as err:
         print(f"train_sft: {err}", file=sys.stderr)
         return 1
 

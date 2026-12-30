@@ -303,8 +303,9 @@ configuration at the new reports. Existing `RUNS` and `SFT_OUT` overrides
 still work for custom layouts.
 
 The [tiny configuration](configs/sft/tiny.toml) runs a small model on the
-CPU for up to three weight updates. It then scores the first 16 validation
-boards, eight at a time. This short run checks that the training loop works.
+CPU for up to three weight updates. It then scores 16 validation boards,
+evenly spaced through the split, eight at a time. This short run checks
+that the training loop works.
 
 The terminal shows data loading, completed updates, training loss and
 validation progress. Update numbers in `updates.csv` start at zero, so

@@ -14,7 +14,7 @@ import torch
 from orrery.paths import REPOSITORY_ROOT
 
 from ..adamw import count_updates, make_optimizer, make_scheduler
-from ..data import CheckedSplit, Example, epoch_updates, load_examples, read_checked_split
+from ..data import CheckedSplit, Example, SplitRefused, epoch_updates, load_examples, read_checked_split
 from ..models import load_for_training, resolve_training_model
 from ..sequence import PROMPT_VERSION
 from ..sft import seed_everything
@@ -26,6 +26,28 @@ from ..validation import EpochResult, ValidationData, best_epoch, evaluate
 from .run_result_writer import RunResultWriter
 
 logger = logging.getLogger(__name__)
+
+
+def spread_sample(examples: list[Example], limit: int) -> list[Example]:
+    """Pick limit examples evenly spaced through the list. Zero keeps them all.
+
+    The file holds one lineup after another, and each lineup's games in
+    order. The first 16 of 2,400 boards can therefore all come from one game.
+    Stepping 2,400 / 16 = 150 boards at a time picks positions 0, 150,
+    300, ..., 2,250, which reach every part of the file. The same
+    list and limit always give the same boards.
+    """
+    if limit == 0 or limit >= len(examples):
+        return examples
+    # i counts the picks: 0, 1, 2, ... up to limit - 1. Each pick moves
+    # len(examples) / limit places along the list, and // rounds down to a
+    # whole position. For example, 5 picks from 12 examples move 2.4 places:
+    #   i                0    1    2    3    4
+    #   i × 12 / 5       0  2.4  4.8  7.2  9.6
+    #   index used       0    2    4    7    9
+    # Multiply before dividing. Rounding the step first (12 // 5 = 2) would
+    # pick 0, 2, 4, 6, 8 and leave a bigger gap at the end of the list.
+    return [examples[i * len(examples) // limit] for i in range(limit)]
 
 
 def pre_run_validation(train: list[Example], val: list[Example], total_updates: int, cfg: RunConfig) -> None:
@@ -194,9 +216,7 @@ def run(cfg: RunConfig, config_bytes: bytes) -> EpochResult:
         pad_id = tokenizer.eos_token_id
     logger.info("Converting boards and teacher moves to tokens...")
     training_examples = load_examples(train_split, tokenizer)
-    validation_examples = load_examples(val_split, tokenizer)
-    if cfg.validation_limit:
-        validation_examples = validation_examples[: cfg.validation_limit]
+    validation_examples = spread_sample(load_examples(val_split, tokenizer), cfg.validation_limit)
     load_seconds = report_seconds + (perf_counter() - start)
     logger.info(
         "Planning updates for %d training examples and %d validation boards...",
@@ -215,8 +235,14 @@ def run(cfg: RunConfig, config_bytes: bytes) -> EpochResult:
     total_updates = count_updates(training_examples, cfg)
     plan_seconds = perf_counter() - start_seconds
 
-    pre_run_validation(training_examples, validation_examples, total_updates, cfg)
-    data = ValidationData(validation_examples, pad_id, cfg)
+    # A ValueError from these checks means the settings or data need fixing.
+    # Say so with SplitRefused, because the command line shows a traceback for
+    # any other ValueError. One raised later, during training, is a bug.
+    try:
+        pre_run_validation(training_examples, validation_examples, total_updates, cfg)
+        data = ValidationData(validation_examples, pad_id, cfg)
+    except ValueError as err:
+        raise SplitRefused(str(err)) from err
     startup_timings = {"load_and_tokenize": load_seconds, "plan_updates": plan_seconds}
     # Describe the code and inputs now. Loading the weights can take minutes,
     # and a commit made meanwhile would not be the code this run uses.
@@ -258,7 +284,8 @@ def run(cfg: RunConfig, config_bytes: bytes) -> EpochResult:
                     pad_id,
                     cfg,
                     timer,
-                    where=f"epoch {epoch}, update {curr_update}",
+                    # Give both numbers: the CSV counts from 0, the terminal from 1.
+                    where=f"epoch {epoch}, update {curr_update} (number {curr_update + 1} of {total_updates})",
                 )
                 # Log the first update as 0, then count it as one completed update.
                 writer.write_training_update(epoch, curr_update, result)
@@ -304,7 +331,7 @@ def run(cfg: RunConfig, config_bytes: bytes) -> EpochResult:
                 epoch,
                 cfg.epochs,
                 loss,
-                matches.exact_matches,
+                matches.matched_moves,
                 matches.total_moves,
                 best.epoch,
             )

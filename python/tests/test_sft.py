@@ -602,8 +602,8 @@ def test_count_matches_counts_each_board_once_even_with_multiple_launches():
     # Board B has the right text but ran out of tokens before writing the end token.
     answers = [Answer(launches, True), Answer("2>5 4", False), Answer("hold", True)]
     score = count_matches(examples, answers)
-    assert (score.exact_matches, score.total_moves) == (2, 3)
-    assert (score.exact_launch_matches, score.teacher_launch_moves) == (1, 2)
+    assert (score.matched_moves, score.total_moves) == (2, 3)
+    assert (score.matched_teacher_launch_moves, score.teacher_launch_moves) == (1, 2)
     assert score.launch_match_rate == 0.5
 
 
@@ -623,8 +623,8 @@ def test_launch_turn_match_leaves_out_holds():
     examples = [make_example("a", "hold"), make_example("b", "hold"), make_example("c", "2>5 4")]
     answers = [Answer("hold", True), Answer("hold", True), Answer("2>5 4", True)]
     m = count_matches(examples, answers)
-    assert (m.exact_matches, m.total_moves) == (3, 3)
-    assert (m.exact_launch_matches, m.teacher_launch_moves) == (1, 1)
+    assert (m.matched_moves, m.total_moves) == (3, 3)
+    assert (m.matched_teacher_launch_moves, m.teacher_launch_moves) == (1, 1)
 
 
 def test_launch_match_rate_is_none_without_launch_turns():
@@ -707,7 +707,7 @@ def test_validation_weights_each_answer_token_equally(tiny, cfg, monkeypatch, ca
     assert graded == [5, 6]
     assert loss_value == pytest.approx(16 / 11)  # 5 hold tokens and 6 launch tokens, including both ends.
     assert matches == movematch.MoveMatchResult(
-        exact_matches=2, total_moves=2, exact_launch_matches=1, teacher_launch_moves=1
+        matched_moves=2, total_moves=2, matched_teacher_launch_moves=1, teacher_launch_moves=1
     )
     assert not tiny.training
 
@@ -779,9 +779,9 @@ def epoch_result(epoch=1, hits=15, loss=0.6, total=20, *, launch_hits=0, launche
         epoch=epoch,
         validation_loss=loss,
         move_match_results=movematch.MoveMatchResult(
-            exact_matches=hits,
+            matched_moves=hits,
             total_moves=total,
-            exact_launch_matches=launch_hits,
+            matched_teacher_launch_moves=launch_hits,
             teacher_launch_moves=launches,
         ),
         train_seconds=3.0,
@@ -792,7 +792,7 @@ def epoch_result(epoch=1, hits=15, loss=0.6, total=20, *, launch_hits=0, launche
 def test_result_constructors_require_named_fields():
     # Even the first count must have a name so callers can't swap counts by position.
     with pytest.raises(TypeError):
-        movematch.MoveMatchResult(15, total_moves=20, exact_launch_matches=3, teacher_launch_moves=5)
+        movematch.MoveMatchResult(15, total_moves=20, matched_teacher_launch_moves=3, teacher_launch_moves=5)
     with pytest.raises(TypeError):
         validation.EpochResult(
             1,
@@ -924,6 +924,22 @@ def test_pre_run_validation_rejects_oversized_training_example(cfg):
     examples = [make_example("a", "hold")]
     with pytest.raises(ValueError, match="token_budget"):
         runner.pre_run_validation(examples, examples, 3, replace(cfg, token_budget=1))
+
+
+def test_spread_sample_reaches_every_part_of_the_file():
+    # Three games of four boards. The first three boards would all be game 0.
+    examples = [
+        replace(make_example("a", "hold"), seed=game, turn=turn) for game in range(3) for turn in range(4)
+    ]
+    assert [e.seed for e in runner.spread_sample(examples, 3)] == [0, 1, 2]
+    # 12 boards and a limit of 5 give positions 0, 2, 4, 7 and 9.
+    assert runner.spread_sample(examples, 5) == [examples[i] for i in (0, 2, 4, 7, 9)]
+
+
+@pytest.mark.parametrize("limit", [0, 2, 3])
+def test_spread_sample_keeps_every_example_when_the_limit_allows(limit):
+    examples = [make_example("a", "hold"), make_example("b", "hold")]
+    assert runner.spread_sample(examples, limit) == examples
 
 
 def write_runner_split(root, split, moves):
@@ -1059,12 +1075,14 @@ def test_runner_records_a_partial_final_epoch_and_protects_results(runner_config
     assert [row["epoch"] for row in epochs] == ["1", "2"]
     for row in epochs:
         assert row["examples"] == "1"
-        assert row["move_match_launch_turns"] == ""  # The first validation move is a hold.
+        assert row["teacher_launch_move_match_rate"] == ""  # The first validation move is a hold.
         tokens = sum(int(u["real_tokens"]) for u in updates if u["epoch"] == row["epoch"])
         assert float(row["real_tokens_per_second"]) == pytest.approx(tokens / float(row["train_seconds"]))
 
     best = json.loads(files["best.json"])
-    assert best["launch_rate"] is None
+    assert best["teacher_launch_move_match_rate"] is None
+    # Both files must use the same name for the same score.
+    assert float(epochs[best["epoch"] - 1]["move_match_rate"]) == best["move_match_rate"]
     assert f"best epoch {best['epoch']}" in capsys.readouterr().out
     manifest = json.loads(files["manifest.json"])
     assert manifest["config_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
@@ -1109,9 +1127,9 @@ def test_runner_keeps_earlier_best_epoch_and_skips_disabled_timings(runner_confi
         # Epoch 1 copies both moves. Epoch 2 misses the one launch.
         launch_hits = 1 if where == "epoch 1" else 0
         return 0.5, movematch.MoveMatchResult(
-            exact_matches=1 + launch_hits,
+            matched_moves=1 + launch_hits,
             total_moves=2,
-            exact_launch_matches=launch_hits,
+            matched_teacher_launch_moves=launch_hits,
             teacher_launch_moves=1,
         )
 
@@ -1199,6 +1217,30 @@ def test_failed_run_keeps_its_best_epoch_but_is_marked_failed(runner_config, mon
     assert json.loads((cfg.out_dir / "best.json").read_text())["epoch"] == 1
     status = json.loads((cfg.out_dir / "status.json").read_text())
     assert status == {"state": "failed", "error": "FloatingPointError: bad loss"}
+
+
+def test_unexpected_value_error_during_training_keeps_its_traceback(runner_config, monkeypatch):
+    def bug(*args, **kwargs):
+        raise ValueError("a bug")
+
+    monkeypatch.setattr(runner, "train_one_update", bug)
+    with pytest.raises(ValueError, match="a bug"):
+        train_sft.main(["--config", str(runner_config())])
+
+
+def test_small_answer_cap_is_refused_in_one_line(runner_config, tmp_path, capsys):
+    assert train_sft.main(["--config", str(runner_config(answer_cap=1))]) == 1
+    assert "train_sft: answer_cap is 1" in capsys.readouterr().err
+    assert not (tmp_path / "tiny").exists()
+
+
+def test_failed_update_reports_both_ways_of_counting(runner_config, monkeypatch, capsys):
+    def fail(*args, where):
+        raise FloatingPointError(where)
+
+    monkeypatch.setattr(runner, "train_one_update", fail)
+    assert train_sft.main(["--config", str(runner_config())]) == 1
+    assert "epoch 1, update 0 (number 1 of 3)" in capsys.readouterr().err
 
 
 def test_describe_git_separates_edits_from_untracked_files(tmp_path, monkeypatch):

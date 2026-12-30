@@ -21,16 +21,36 @@ HOLD = "hold"  # textplay.HoldText in Go
 
 @dataclass(frozen=True, kw_only=True)
 class MoveMatchResult:
-    """Count each board once, even if its move launches several fleets."""
+    """How many of the teacher's moves the model copied exactly.
 
-    exact_matches: int  # Complete answers that match the teacher character for character.
-    total_moves: int  # All boards, including those where the model ran out of tokens.
-    exact_launch_matches: int  # Whole moves copied correctly when the teacher launched.
-    teacher_launch_moves: int  # Boards where the teacher launched at least one fleet.
+    Each board has one move, so every field counts moves. A move that
+    launches several fleets still counts once. For example, with four boards:
+
+        Board   Teacher   Model    Match   Teacher launched
+        A       hold      hold     yes     no
+        B       hold      hold     yes     no
+        C       2>5 4     2>5 4    yes     yes
+        D       3>7 10    hold     no      yes
+    """
+
+    # Every move the model was asked for: A, B, C and D = 4. A move still
+    # counts if the model ran out of tokens before finishing it.
+    total_moves: int
+
+    # Moves where the model wrote exactly what the teacher wrote: A, B and C = 3.
+    matched_moves: int
+
+    # Moves where the teacher launched at least one fleet: C and D = 2.
+    # The model's own answer makes no difference here.
+    teacher_launch_moves: int
+
+    # Of those launch moves, the ones the model matched: only C = 1. On D
+    # it held instead. Copying just some of a move's launches is not a match.
+    matched_teacher_launch_moves: int
 
     @property
     def overall_match_rate(self) -> float:
-        return self.exact_matches / self.total_moves
+        return self.matched_moves / self.total_moves
 
     @property
     def launch_match_rate(self) -> float | None:
@@ -39,7 +59,7 @@ class MoveMatchResult:
         # the teacher did launch and the model missed every such move.
         if self.teacher_launch_moves == 0:
             return None
-        return self.exact_launch_matches / self.teacher_launch_moves
+        return self.matched_teacher_launch_moves / self.teacher_launch_moves
 
 
 def is_match(answer: Answer, move: str) -> bool:
@@ -73,19 +93,19 @@ def count_matches(examples: list[Example], answers: list[Answer]) -> MoveMatchRe
 
     # A missing answer must be reported. Ordinary zip would stop at the
     # shorter list and silently leave some boards out of the comparison.
-    exact_matches = exact_launch_matches = teacher_launch_moves = 0
+    matched_moves = matched_teacher_launch_moves = teacher_launch_moves = 0
     for example, answer in zip(examples, answers, strict=True):
         hit = is_match(answer, example.move)
-        exact_matches += hit  # Python adds 1 for True and 0 for False.
+        matched_moves += hit  # Python adds 1 for True and 0 for False.
         # Use the teacher's move to decide which boards count here.
         # If the model holds instead of launching, that miss still counts.
         if example.move != HOLD:
             teacher_launch_moves += 1
-            exact_launch_matches += hit
+            matched_teacher_launch_moves += hit
     return MoveMatchResult(
-        exact_matches=exact_matches,
+        matched_moves=matched_moves,
         total_moves=len(examples),
-        exact_launch_matches=exact_launch_matches,
+        matched_teacher_launch_moves=matched_teacher_launch_moves,
         teacher_launch_moves=teacher_launch_moves,
     )
 
