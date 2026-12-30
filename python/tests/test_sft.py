@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import random
 import re
-from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -14,7 +13,7 @@ import pytest
 import torch
 
 from orrery.env_client import REPOSITORY_ROOT
-from orrery.llm import models, sft
+from orrery.llm import models, movematch, sft
 from orrery.llm.adamw import (
     clip_gradients,
     count_updates,
@@ -24,12 +23,15 @@ from orrery.llm.adamw import (
     total_grad_norm,
 )
 from orrery.llm.data import Example, make_batch
+from orrery.llm.generate import Answer
 from orrery.llm.loss import answer_logits, graded_tokens_count, summed_answer_loss
 from orrery.llm.models import Models, build_tiny_model, load_for_training
+from orrery.llm.movematch import count_matches, is_match
 from orrery.llm.sequence import build_training_sequence
 from orrery.llm.sft import seed_everything
 from orrery.llm.sft_config import load_config, parse_config
 from orrery.llm.tensors import to_tensors
+from orrery.llm.timers import Timers
 
 if TYPE_CHECKING:
     from transformers import Qwen3ForCausalLM
@@ -235,6 +237,8 @@ def make_example(board: str, move: str) -> Example:
         turn=0,
         input_ids=sequence.input_ids,
         first_answer_token=sequence.first_answer_token,
+        board=board,
+        move=move,
     )
 
 
@@ -331,14 +335,6 @@ def test_answer_only_loss_and_gradients_match_full_model(tiny):
         )
 
 
-class NoTimer:
-    def reset(self):
-        self.seconds = {}
-
-    def phase(self, name):
-        return nullcontext()
-
-
 @pytest.fixture
 def cfg():
     return load_config(TINY_CONFIG)[0]
@@ -377,7 +373,7 @@ def test_accumulated_gradients_match_one_batch(tiny, cfg):
     def gradients(groups):
         tiny.zero_grad(set_to_none=True)
         batches = [make_batch(group, pad_id=0) for group in groups]
-        loss = sft.accumulate_gradients(tiny, batches, cfg, NoTimer())
+        loss = sft.accumulate_gradients(tiny, batches, cfg, Timers("cpu", enabled=False))
         # Clearing gradients in place must not overwrite the first result.
         return loss, [p.grad.clone() for p in tiny.parameters()]
 
@@ -394,7 +390,8 @@ def test_loss_falls_on_two_examples(tiny, cfg):
     steps = 40
     scheduler = make_scheduler(optimizer, cfg, total=steps)
     results = [
-        sft.train_update(tiny, optimizer, scheduler, update, 0, cfg, NoTimer(), "test") for _ in range(steps)
+        sft.train_update(tiny, optimizer, scheduler, update, 0, cfg, Timers("cpu", enabled=False), "test")
+        for _ in range(steps)
     ]
     first = results[0]
     assert first.real_tokens == sum(e.length for e in update)
@@ -410,7 +407,9 @@ def test_optimizer_weights_stay_fp32(tiny, cfg):
     cfg = replace(cfg, precision="bf16")
     optimizer = make_optimizer(tiny, cfg)
     scheduler = make_scheduler(optimizer, cfg, total=3)
-    sft.train_update(tiny, optimizer, scheduler, [make_example("ab", "c")], 0, cfg, NoTimer(), "test")
+    sft.train_update(
+        tiny, optimizer, scheduler, [make_example("ab", "c")], 0, cfg, Timers("cpu", enabled=False), "test"
+    )
     assert all(p.dtype == torch.float32 for p in tiny.parameters())
     assert all(state["exp_avg"].dtype == torch.float32 for state in optimizer.state.values())
 
@@ -423,7 +422,16 @@ def test_invalid_values_stop_before_the_step(tiny, cfg, monkeypatch, bad, limit)
     scheduler = make_scheduler(optimizer, cfg, total=3)
 
     def step():
-        sft.train_update(tiny, optimizer, scheduler, [make_example("ab", "c")], 0, cfg, NoTimer(), "test")
+        sft.train_update(
+            tiny,
+            optimizer,
+            scheduler,
+            [make_example("ab", "c")],
+            0,
+            cfg,
+            Timers("cpu", enabled=False),
+            "test",
+        )
 
     step()  # Give AdamW real history to protect.
     before = deepcopy((tiny.state_dict(), optimizer.state_dict(), scheduler.state_dict()))
@@ -460,7 +468,7 @@ def test_missing_gradients_are_distinct_from_zero_gradients(tiny):
 def test_clipping_uses_the_whole_update_and_reports_original_norm(tiny, cfg, limit):
     update = [make_example("ab", "c"), make_example("abcd", "ef")]
     # Get the unmodified gradients from a single batch for comparison.
-    sft.accumulate_gradients(tiny, [make_batch(update, pad_id=0)], cfg, NoTimer())
+    sft.accumulate_gradients(tiny, [make_batch(update, pad_id=0)], cfg, Timers("cpu", enabled=False))
     original = total_grad_norm(tiny)
     assert 1 < original < 1000
     scale = 1 / original if limit == 1 else 1
@@ -477,6 +485,154 @@ def test_clipping_uses_the_whole_update_and_reports_original_norm(tiny, cfg, lim
         observed.extend(p.grad.clone() for p in tiny.parameters())
 
     optimizer.register_step_pre_hook(capture_gradients)
-    result = sft.train_update(tiny, optimizer, scheduler, update, 0, cfg, NoTimer(), "test")
+    result = sft.train_update(
+        tiny, optimizer, scheduler, update, 0, cfg, Timers("cpu", enabled=False), "test"
+    )
     assert result.grad_norm == pytest.approx(original, rel=1e-5)
     torch.testing.assert_close(observed, expected, rtol=1e-4, atol=1e-6)
+
+
+@pytest.mark.parametrize(("limit", "operation"), [(1.0, "clip_gradients"), (0.0, "total_grad_norm")])
+def test_optimizer_time_includes_gradient_measurement(tiny, cfg, monkeypatch, limit, operation):
+    # Only the gradient operation advances this clock. Its two seconds
+    # should appear in the optimizer phase even when clipping is disabled.
+    now = 0.0
+    measure = getattr(sft, operation)
+
+    def timed_measure(*args):
+        nonlocal now
+        now += 2.0
+        return measure(*args)
+
+    monkeypatch.setattr("orrery.llm.timers.perf_counter", lambda: now)
+    monkeypatch.setattr(sft, operation, timed_measure)
+    cfg = replace(cfg, max_grad_norm=limit)
+    optimizer = make_optimizer(tiny, cfg)
+    scheduler = make_scheduler(optimizer, cfg, total=2)
+    result = sft.train_update(
+        tiny, optimizer, scheduler, [make_example("ab", "c")], 0, cfg, Timers("cpu", enabled=True), "test"
+    )
+    assert result.seconds["optimizer"] == 2.0
+    assert sum(result.seconds.values()) == 2.0
+
+
+def test_update_times_all_phases_and_resets(tiny, cfg, monkeypatch):
+    timer = Timers("cpu", enabled=True)
+    readings = iter(range(100))
+    monkeypatch.setattr("orrery.llm.timers.perf_counter", lambda: next(readings))
+    optimizer = make_optimizer(tiny, cfg)
+    scheduler = make_scheduler(optimizer, cfg, total=2)
+    update = [make_example("ab", "c")]
+    for _ in range(2):
+        result = sft.train_update(tiny, optimizer, scheduler, update, 0, cfg, timer, "test")
+        assert result.seconds == dict.fromkeys(Timers.PHASES, 1.0)
+    with timer.phase("forward"):
+        pass
+    assert timer.seconds["forward"] == 2.0
+    assert result.seconds["forward"] == 1.0
+
+
+@pytest.mark.parametrize("device", ["cuda:1", "mps"])
+def test_timer_waits_before_each_reading_only_when_enabled(device, monkeypatch):
+    events = []
+
+    def wait(*args):
+        events.append(("wait", args))
+
+    def read():
+        events.append("read")
+        return 1.0
+
+    monkeypatch.setattr(torch.cuda, "synchronize", wait)
+    monkeypatch.setattr(torch.mps, "synchronize", wait)
+    monkeypatch.setattr("orrery.llm.timers.perf_counter", read)
+    timer = Timers(device, enabled=False)
+    with timer.phase("forward"):
+        events.append("work")
+    assert events == ["work"]
+    assert timer.seconds == dict.fromkeys(Timers.PHASES, 0.0)
+
+    events.clear()
+    with Timers(device, enabled=True).phase("forward"):
+        events.append("work")
+    sync = ("wait", (torch.device(device),) if device.startswith("cuda") else ())
+    assert events == [sync, "read", "work", sync, "read"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "move", "expected"),
+    [
+        (Answer("hold", stopped=True), "hold", True),
+        (Answer("hold", stopped=False), "hold", False),  # no end token
+        (Answer("2>5 4", stopped=True), "2>5 4", True),
+        (Answer("2>5 3", stopped=True), "2>5 4", False),  # wrong ship count
+        (Answer("2>5 4 ", stopped=True), "2>5 4", False),  # trailing space
+    ],
+)
+def test_move_match_is_exact_text(answer, move, expected):
+    assert is_match(answer, move) is expected
+
+
+def test_count_matches_scores_a_missed_launch_against_both_totals():
+    examples = [make_example("a", "hold"), make_example("b", "2>5 4")]
+    score = count_matches(examples, [Answer("hold", True), Answer("hold", True)])
+    assert score.overall_match_rate == 0.5
+    assert score.launch_match_rate == 0.0
+
+
+def test_count_matches_counts_each_board_once_even_with_multiple_launches():
+    launches = "0>9 1\n3>7 11"
+    examples = [make_example("a", launches), make_example("b", "2>5 4"), make_example("c", "hold")]
+    # Board B has the right text but ran out of tokens before writing the end token.
+    answers = [Answer(launches, True), Answer("2>5 4", False), Answer("hold", True)]
+    score = count_matches(examples, answers)
+    assert (score.exact_matches, score.total_moves) == (2, 3)
+    assert (score.exact_launch_matches, score.teacher_launch_moves) == (1, 2)
+    assert score.launch_match_rate == 0.5
+
+
+def test_count_matches_rejects_empty_examples():
+    with pytest.raises(ValueError, match="at least one example"):
+        count_matches([], [])
+
+
+@pytest.mark.parametrize("answer_count", [1, 3], ids=["missing-answer", "extra-answer"])
+def test_count_matches_requires_one_answer_per_board(answer_count):
+    examples = [make_example("a", "hold"), make_example("b", "hold")]
+    with pytest.raises(ValueError):
+        count_matches(examples, [Answer("hold", True)] * answer_count)
+
+
+def test_launch_turn_match_leaves_out_holds():
+    examples = [make_example("a", "hold"), make_example("b", "hold"), make_example("c", "2>5 4")]
+    answers = [Answer("hold", True), Answer("hold", True), Answer("2>5 4", True)]
+    m = count_matches(examples, answers)
+    assert (m.exact_matches, m.total_moves) == (3, 3)
+    assert (m.exact_launch_matches, m.teacher_launch_moves) == (1, 1)
+
+
+def test_launch_match_rate_is_none_without_launch_turns():
+    m = count_matches([make_example("a", "hold")], [Answer("hold", True)])
+    assert m.overall_match_rate == 1.0
+    assert m.launch_match_rate is None
+
+
+def test_evaluate_move_match_rejects_zero_boards_per_call():
+    with pytest.raises(ValueError, match="boards_per_call must be positive"):
+        movematch.evaluate_move_match(None, None, [make_example("a", "hold")], cap=8, boards_per_call=0)
+
+
+def test_evaluate_move_match_keeps_file_order_and_counts_teacher_launches(monkeypatch):
+    groups = []
+
+    def generate(model, tokenizer, boards, cap):
+        groups.append(boards)
+        assert cap == 8
+        return [Answer("hold", True) for _ in boards]
+
+    monkeypatch.setattr(movematch, "generate_moves", generate)
+    examples = [make_example("z", "hold"), make_example("bb", "2>5 4"), make_example("a", "hold")]
+    result = movematch.evaluate_move_match(None, None, examples, cap=8, boards_per_call=2)
+    assert groups == [["z", "bb"], ["a"]]
+    assert result.overall_match_rate == 2 / 3
+    assert result.launch_match_rate == 0.0

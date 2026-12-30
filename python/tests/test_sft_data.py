@@ -95,6 +95,8 @@ def example(length: int) -> Example:
         turn=0,
         input_ids=tuple(range(1, length)) + (PAD_ID,),
         first_answer_token=length - 2,
+        board="a",
+        move="hold",
     )
 
 
@@ -102,7 +104,9 @@ def test_mask_covers_answer_and_end_token(tmp_path, stub_tokenizer):
     # Through the whole path a split takes: read the checked split, build its
     # sequences, batch them.
     split = read_checked_split(write_passing_split(tmp_path), expected="train")
-    batch = make_batch(load_examples(split, stub_tokenizer), PAD_ID)
+    examples = load_examples(split, stub_tokenizer)
+    assert (examples[0].board, examples[0].move) == ("ab", "hold")
+    batch = make_batch(examples, PAD_ID)
 
     # The stub gives one token per character: "ab" + "\nmove:\n" is 9 tokens,
     # then "hold" is 4, then the end token. Graded: the move and the end token.
@@ -196,8 +200,12 @@ def test_updates_do_not_depend_on_batch_budget():
 def test_real_tokens_exclude_padding():
     # Rows A and B of the plan's padding example. B's end token and its
     # padding are both PAD_ID, as with Qwen3.
-    a = Example(seed=0, seat=0, turn=0, input_ids=(1, 2, 3, 4, PAD_ID), first_answer_token=3)
-    b = Example(seed=1, seat=0, turn=0, input_ids=(1, 2, 3, PAD_ID), first_answer_token=2)
+    a = Example(
+        seed=0, seat=0, turn=0, input_ids=(1, 2, 3, 4, PAD_ID), board="a", move="hold", first_answer_token=3
+    )
+    b = Example(
+        seed=1, seat=0, turn=0, input_ids=(1, 2, 3, PAD_ID), board="a", move="hold", first_answer_token=2
+    )
 
     batch = make_batch([a, b], PAD_ID)
 

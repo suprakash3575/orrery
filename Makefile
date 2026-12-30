@@ -43,12 +43,9 @@ SFT_OUT ?= runs/o2/reports/$(SPLIT)
 # checks from inside python/.
 SFT_RUN_DIRS = $(sort $(abspath $(wildcard $(RUNS))))
 
-# RUFF_PATHS are the files or folders python-lint checks or fixes, relative to
-# python/.
-# The default is the whole Python project. Most older files aren't ruff-clean
-# yet, so pass the files you changed, e.g.
-# RUFF_PATHS="orrery/llm/models.py tests/test_models.py".
-RUFF_PATHS ?= .
+# Override the changed files for python-lint with paths relative to python/,
+# e.g. RUFF_PATHS="orrery/llm/models.py tests/test_models.py".
+RUFF_PATHS ?=
 
 .PHONY: help sim arena arena-help arena-linux env smoke train train-4p random-baseline diagnose control-center exp-preflight exp-smoke exp-smoke-gpu exp-run exp-status exp-analyze botcheck sft-check python-test python-lint python-lint-check format-check build vet test race check
 
@@ -85,7 +82,7 @@ help:
 		'' \
 		'Verify the repository:' \
 		'  python-test   Run the Python client and controller tests' \
-		'  python-lint   Fix what ruff can and report the rest (RUFF_PATHS="files", default: all)' \
+		'  python-lint   Fix and format changed Python files (override with RUFF_PATHS="files")' \
 		'  python-lint-check  Check changed Python files with Ruff without editing them' \
 		'  format-check  List unformatted Go files and fail if any exist' \
 		'  build         Build every Go package' \
@@ -208,30 +205,34 @@ sft-check:
 python-test:
 	cd python && $(UV) run --group llm pytest
 
-# python-lint fixes what ruff can, and reports what is left. `ruff check
-# --fix` applies ruff's safe fixes, then `ruff format` rewrites the layout.
-# Anything ruff can't fix is reported, and fails the target.
-python-lint:
-	@cd python && status=0; \
-	$(UV) run ruff check --fix $(RUFF_PATHS) || status=1; \
-	$(UV) run ruff format $(RUFF_PATHS) || status=1; \
-	exit $$status
-
-# Many older files still have lint errors. Check every Python file changed
-# since this branch split from main, including local edits to tracked files.
-# Use null separators so a space in a filename cannot split it into two paths.
-python-lint-check: SHELL := /bin/bash
-python-lint-check:
+# Both targets use the same tracked changes, including local edits. CI can
+# set LINT_BASE to compare against a specific commit instead of the branch point.
+# Keep paths separated by null bytes so spaces in filenames survive xargs.
+python-lint python-lint-check: SHELL := /bin/bash
+python-lint python-lint-check:
 	@set -eo pipefail; cd python; \
-	base="$${LINT_BASE:-}"; \
-	if [ -z "$$base" ]; then \
-		base=$$(git merge-base origin/main HEAD); \
+	if [ "$@" = python-lint ]; then \
+		check_flag=--fix; format_flag=; \
+		paths=($(RUFF_PATHS)); \
+	else \
+		check_flag=--no-fix; format_flag=--check; \
+		paths=(); \
 	fi; \
-	changed_python_files() { \
-		git diff --relative --name-only --diff-filter=ACMRT -z "$$base" -- '*.py' '*.pyi'; \
-	}; \
-	changed_python_files | xargs -0 -r $(UV) run ruff check --no-fix --; \
-	changed_python_files | xargs -0 -r $(UV) run ruff format --check --
+	if [ "$${#paths[@]}" -gt 0 ]; then \
+		lint_files() { printf '%s\0' "$${paths[@]}"; }; \
+	else \
+		base="$${LINT_BASE:-}"; \
+		if [ -z "$$base" ]; then \
+			base=$$(git merge-base origin/main HEAD); \
+		fi; \
+		lint_files() { \
+			git diff --relative --name-only --diff-filter=ACMRT -z "$$base" -- '*.py' '*.pyi'; \
+		}; \
+	fi; \
+	status=0; \
+	lint_files | xargs -0 -r $(UV) run ruff check $$check_flag -- || status=1; \
+	lint_files | xargs -0 -r $(UV) run ruff format $$format_flag -- || status=1; \
+	exit $$status
 
 format-check:
 	@files="$$($(GOFMT) -l .)"; \

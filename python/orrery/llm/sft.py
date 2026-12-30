@@ -15,7 +15,7 @@ import contextlib
 import math
 import random
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
 import torch
 
@@ -27,6 +27,8 @@ from .tensors import to_tensors
 
 if TYPE_CHECKING:
     from transformers import Qwen3ForCausalLM
+
+    from .timers import Timers
 
 
 def seed_everything(seed: int) -> None:
@@ -43,18 +45,6 @@ def seed_everything(seed: int) -> None:
     torch.manual_seed(seed)  # the CPU, and every MPS or CUDA device
 
 
-# A Protocol describes what the caller must provide. A test can supply a
-# timer that simply runs each block without measuring how long it takes.
-class PhaseTimer(Protocol):
-    """The measurements the training step expects from its caller."""
-
-    seconds: dict[str, float]
-
-    def reset(self) -> None: ...
-
-    def phase(self, name: str) -> contextlib.AbstractContextManager[None]: ...
-
-
 def autocast(cfg: RunConfig) -> contextlib.AbstractContextManager:
     # PyTorch can use 16-bit numbers (bf16) for selected calculations to
     # save memory. The stored weights keep their full 32-bit precision.
@@ -65,7 +55,7 @@ def autocast(cfg: RunConfig) -> contextlib.AbstractContextManager:
 
 
 def accumulate_gradients(
-    model: Qwen3ForCausalLM, batches: list[Batch], cfg: RunConfig, timer: PhaseTimer
+    model: Qwen3ForCausalLM, batches: list[Batch], cfg: RunConfig, timer: Timers
 ) -> torch.Tensor:
     """Add every batch's share of the update's loss to the gradients."""
 
@@ -126,10 +116,10 @@ def train_update(
     model: Qwen3ForCausalLM,
     optimizer: torch.optim.Optimizer,
     scheduler: torch.optim.lr_scheduler.LambdaLR,
-    update: list[Example],
+    update_examples: list[Example],
     pad_id: int,
     cfg: RunConfig,
-    timer: PhaseTimer,
+    timer: Timers,
     where: str,
 ) -> UpdateResult:
     """Train on one update's examples: batch them, accumulate, check, step."""
@@ -139,7 +129,7 @@ def train_update(
     with timer.phase("batching"):
         # An update is everything we learn from before changing the weights
         # once. A batch is the portion we can process together in memory.
-        batches = fill_batches(update, cfg.token_budget, pad_id)
+        batches = fill_batches(update_examples, cfg.token_budget, pad_id)
 
     # The learning rate controls the size of the weight change. Save it
     # now because scheduler.step() will prepare the next update's rate.
@@ -151,21 +141,21 @@ def train_update(
     optimizer.zero_grad(set_to_none=True)
     loss = accumulate_gradients(model, batches, cfg, timer).item()
 
-    # Clip once after all batches contribute. Clipping each batch separately
-    # would make the result depend on how we split the update to fit memory.
-    if cfg.max_grad_norm > 0:
-        grad_norm = clip_gradients(model, cfg.max_grad_norm)
-    else:
-        grad_norm = total_grad_norm(model)
-
-    # Even a finite loss can produce an infinite gradient during backward.
-    # Reject either failure before AdamW can store invalid values in the
-    # weights or its running averages. A rejected update uses no schedule step.
-    if not (math.isfinite(loss) and math.isfinite(grad_norm)):
-        optimizer.zero_grad(set_to_none=True)
-        raise FloatingPointError(f"{where}: loss {loss}, gradient norm {grad_norm}")
-
     with timer.phase("optimizer"):
+        # Clip once after all batches contribute. Clipping each batch separately
+        # would make the result depend on how we split the update to fit memory.
+        if cfg.max_grad_norm > 0:
+            grad_norm = clip_gradients(model, cfg.max_grad_norm)
+        else:
+            grad_norm = total_grad_norm(model)
+
+        # Even a finite loss can produce an infinite gradient during backward.
+        # Reject either failure before AdamW can store invalid values in the
+        # weights or its running averages. A rejected update uses no schedule step.
+        if not (math.isfinite(loss) and math.isfinite(grad_norm)):
+            optimizer.zero_grad(set_to_none=True)
+            raise FloatingPointError(f"{where}: loss {loss}, gradient norm {grad_norm}")
+
         optimizer.step()  # Apply all batches' gradients together.
         scheduler.step()  # Advance once per weight change.
         optimizer.zero_grad(set_to_none=True)  # Release the gradients we just used.

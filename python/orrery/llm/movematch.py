@@ -1,0 +1,125 @@
+"""How often can the model reproduce the Go teacher's move on its own?
+
+Suppose the teacher holds on three boards and launches on the fourth.
+A model that always writes "hold" gets 3 of 4 moves right (75%). Looking
+only at boards where the teacher launched gives 0 of 1 (0%). We report
+both scores so frequent holds can't hide missed launches.
+"""
+
+from dataclasses import dataclass
+from typing import Any
+
+from .data import Example
+from .generate import Answer, generate_moves
+
+HOLD = "hold"  # textplay.HoldText in Go
+
+
+@dataclass(frozen=True)
+class MoveMatch:
+    """Count each board once, even if its move launches several fleets."""
+
+    exact_matches: int  # Complete answers that match the teacher character for character.
+    total_moves: int  # All boards, including those where the model ran out of tokens.
+    exact_launch_matches: int  # Whole moves copied correctly when the teacher launched.
+    teacher_launch_moves: int  # Boards where the teacher launched at least one fleet.
+
+    @property
+    def overall_match_rate(self) -> float:
+        return self.exact_matches / self.total_moves
+
+    @property
+    def launch_match_rate(self) -> float | None:
+        # If the teacher always held, we'd be dividing 0 by 0. None tells
+        # the caller there were no launches to score. A score of 0% means
+        # the teacher did launch and the model missed every such move.
+        if self.teacher_launch_moves == 0:
+            return None
+        return self.exact_launch_matches / self.teacher_launch_moves
+
+
+def is_match(answer: Answer, move: str) -> bool:
+    """Did the model finish the move and write exactly what the teacher wrote?"""
+    # If the teacher wrote "hold", the model must write "hold" and then
+    # produce the end token to show it's finished. Running out of tokens
+    # after "hold" leaves the answer incomplete. Even one extra space
+    # before the end token makes the text different.
+    return answer.stopped and answer.text == move
+
+
+def count_matches(examples: list[Example], answers: list[Answer]) -> MoveMatch:
+    """Count how often the model copied the teacher's move exactly.
+
+    Keep one count for all boards and a second count for just the boards
+    where the teacher launched at least one fleet.
+
+    Supply one answer per example, in the same order. Each board counts
+    once. A match requires the model to write the teacher's move exactly,
+    including spaces, and finish with the end token.
+
+    The returned MoveMatch keeps both counts and totals. For example, if
+    the teacher plays "hold" and then "2>5 4" and the model finishes both
+    moves with "hold", it scores 1 of 2 overall and 0 of 1 on launches.
+    If the teacher always holds, launch_match_rate is None.
+
+    Raises ValueError if examples is empty or the lists differ in length.
+    """
+    if not examples:
+        raise ValueError("move match needs at least one example")
+
+    # A missing answer must be reported. Ordinary zip would stop at the
+    # shorter list and silently leave some boards out of the comparison.
+    exact_matches = exact_launch_matches = teacher_launch_moves = 0
+    for example, answer in zip(examples, answers, strict=True):
+        hit = is_match(answer, example.move)
+        exact_matches += hit  # Python adds 1 for True and 0 for False.
+        # Use the teacher's move to decide which boards count here.
+        # If the model holds instead of launching, that miss still counts.
+        if example.move != HOLD:
+            teacher_launch_moves += 1
+            exact_launch_matches += hit
+    return MoveMatch(
+        exact_matches=exact_matches,
+        total_moves=len(examples),
+        exact_launch_matches=exact_launch_matches,
+        teacher_launch_moves=teacher_launch_moves,
+    )
+
+
+def evaluate_move_match(
+    model: Any, tokenizer: Any, examples: list[Example], cap: int, boards_per_call: int
+) -> MoveMatch:
+    """Measure how often the model writes the teacher's exact move from the board alone.
+
+    During validation, generate_moves() sees up to boards_per_call boards
+    at a time. Only count_matches() sees the teacher's moves. A match
+    requires the same text, including spaces, and an end token within
+    the cap. Scoring leaves the model's weights unchanged.
+
+    With boards_per_call=2, the model sees A and B together, then C and D.
+    Suppose it finishes all four answers within the cap.
+
+        Board   Teacher   Model    Match
+        A       hold      hold     yes
+        B       2>5 4     2>5 4    yes
+        C       hold      hold     yes
+        D       3>7 10    hold     no
+
+    The returned MoveMatch gives an overall_match_rate of 3/4 (75%).
+    The teacher launched on B and D. The model copied only B, so its
+    launch_match_rate is 1/2 (50%). This score makes missed launches
+    easier to spot when most moves are holds. If the teacher never
+    launched, launch_match_rate is None.
+    """
+
+    if boards_per_call < 1:
+        raise ValueError("boards_per_call must be positive")
+    # A generation batch holds the examples for one call to generate_moves().
+    # Fewer boards per call use less memory. With two boards per call, we
+    # send [A, B], [C, D], then [E] so answers stay in teacher move order.
+    answers: list[Answer] = []
+    for start in range(0, len(examples), boards_per_call):
+        validation_batch = examples[start : start + boards_per_call]
+        answers += generate_moves(model, tokenizer, [e.board for e in validation_batch], cap)
+
+    return count_matches(examples, answers)
