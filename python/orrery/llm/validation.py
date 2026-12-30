@@ -148,6 +148,17 @@ def _check_epoch_result(result: EpochResult) -> None:
         raise ValueError(f"epoch {result.epoch} needs at least one validation move")
     if not 0 <= matches.exact_matches <= matches.total_moves:
         raise ValueError(f"epoch {result.epoch} has an invalid number of exact matches")
+    if not 0 <= matches.teacher_launch_moves <= matches.total_moves:
+        raise ValueError(f"epoch {result.epoch} has an invalid number of teacher launches")
+    if not 0 <= matches.exact_launch_matches <= matches.teacher_launch_moves:
+        raise ValueError(f"epoch {result.epoch} has an invalid number of launch matches")
+
+    # Every match is either a launch or a hold. With 10 holds on 20 boards,
+    # 15 matches and no launch matches would require 15 correct holds.
+    hold_moves = matches.total_moves - matches.teacher_launch_moves
+    hold_matches = matches.exact_matches - matches.exact_launch_matches
+    if not 0 <= hold_matches <= hold_moves:
+        raise ValueError(f"epoch {result.epoch} has an invalid number of hold matches")
 
     if not math.isfinite(result.validation_loss):
         raise FloatingPointError(f"epoch {result.epoch} validation loss is {result.validation_loss}")
@@ -171,6 +182,10 @@ def _is_better_epoch(candidate: EpochResult, best: EpochResult) -> bool:
 def best_epoch(results: list[EpochResult]) -> EpochResult:
     """Return the epoch with the highest overall share of exact moves.
 
+    Supply one result per epoch in any order. Use the same validation
+    boards every epoch. Different move totals mean the scores cannot
+    cover the same boards.
+
     If epochs 1 and 2 both match 15 of 20 moves, compare their validation
     losses. Epoch 2 wins with a loss of 0.6 against epoch 1's 0.8. If both
     losses are also equal, epoch 1 wins because it came first.
@@ -185,10 +200,30 @@ def best_epoch(results: list[EpochResult]) -> EpochResult:
     # Check the first result even if it's the only one and the loop never runs.
     _check_epoch_result(best)
 
+    # Each board counts as one move. If the first result covers 20 boards,
+    # every other result must also cover 20, even when the leader changes.
+    expected_moves = best.move_match_results.total_moves
+
+    # Start a set with the first epoch number and remember every epoch we
+    # check. For [1, 3, 1], we catch the repeated 1 even if epoch 3 leads.
+    seen_epochs = {best.epoch}
+
     # Check each score before comparing it. If epoch 2 beats epoch 1,
     # we compare epoch 3 with epoch 2, the best we've seen so far.
     for candidate in remaining:
         _check_epoch_result(candidate)
+        if candidate.epoch in seen_epochs:
+            raise ValueError(f"duplicate epoch number {candidate.epoch}")
+        seen_epochs.add(candidate.epoch)
+
+        # Check the board count before comparing rates. Matching 8 of 10
+        # moves (80%) looks better than 15 of 20 (75%), but the smaller
+        # set may have left out the hardest boards.
+        actual_moves = candidate.move_match_results.total_moves
+        if actual_moves != expected_moves:
+            raise ValueError(
+                f"epoch {candidate.epoch} has {actual_moves} validation moves, expected {expected_moves}"
+            )
         if _is_better_epoch(candidate, best):
             best = candidate
     return best

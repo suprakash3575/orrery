@@ -773,10 +773,48 @@ def test_best_epoch_breaks_ties_by_loss_then_epoch():
     assert validation.best_epoch(results[::-1]) is results[1]
 
 
-def test_best_epoch_compares_rates_even_when_totals_differ():
-    # 8 out of 10 beats 15 out of 20, even with a higher loss.
-    winner = epoch_result(2, 8, 0.9, total=10)
-    assert validation.best_epoch([epoch_result(), winner]) is winner
+@pytest.mark.parametrize("hits", [7, 8])
+def test_best_epoch_rejects_different_validation_totals(hits):
+    # Compare 15/20 against both a lower rate (7/10) and a higher one (8/10).
+    results = [epoch_result(), epoch_result(2, hits, 0.9, total=10)]
+    with pytest.raises(ValueError, match="epoch 2 has 10 validation moves, expected 20"):
+        validation.best_epoch(results)
+
+
+@pytest.mark.parametrize("hits", [14, 15, 16])
+def test_best_epoch_rejects_duplicate_epoch_numbers(hits):
+    # The repeated epoch is separated from the first by a better result.
+    results = [epoch_result(1), epoch_result(3, hits=17), epoch_result(1, hits=hits)]
+    with pytest.raises(ValueError, match="duplicate epoch number 1"):
+        validation.best_epoch(results)
+
+
+@pytest.mark.parametrize(
+    ("hits", "launch_hits", "launches", "message"),
+    [
+        (15, 0, -1, "teacher launches"),
+        (15, 0, 21, "teacher launches"),
+        (15, -1, 3, "launch matches"),
+        (15, 9, 3, "launch matches"),
+        (5, 6, 10, "hold matches"),  # Six launch matches cannot fit in five total matches.
+        (15, 0, 10, "hold matches"),  # Only ten boards were holds.
+    ],
+)
+def test_best_epoch_rejects_impossible_move_counts(hits, launch_hits, launches, message):
+    matches = movematch.MoveMatchResult(hits, 20, launch_hits, launches)
+    # replace() copies a valid epoch result and changes only its move counts.
+    # Check that best_epoch() raises ValueError for the expected reason.
+    # For example, 9 matches on 3 launch turns must mention "launch matches".
+    with pytest.raises(ValueError, match=message):
+        validation.best_epoch([replace(epoch_result(), move_match_results=matches)])
+
+
+@pytest.mark.parametrize("launch_hits", [5, 10])
+def test_best_epoch_accepts_valid_launch_and_hold_counts(launch_hits):
+    # With ten launches and ten holds, 15 matches need at least five of each.
+    matches = movematch.MoveMatchResult(15, 20, launch_hits, 10)
+    result = replace(epoch_result(), move_match_results=matches)
+    assert validation.best_epoch([result]) is result
 
 
 def test_best_epoch_accepts_one_result_with_zero_matches():
