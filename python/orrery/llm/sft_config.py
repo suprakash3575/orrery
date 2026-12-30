@@ -36,10 +36,14 @@ class RunConfig:
     # Number of shuffled examples to sort together by length before forming updates.
     window: int = field(metadata={"min": 1})
 
-    # Maximum tokens in a padded batch, calculated as the longest row length × number of rows.
+    # Maximum number of tokens we process together in one batch, including
+    # padding. At 25,000, a batch of 20 rows padded to 1,250 tokens each
+    # fills the budget exactly (20 × 1,250 = 25,000).
     token_budget: int = field(metadata={"min": 1})
 
-    # Target number of tokens per optimizer update, excluding padding.
+    # How many real tokens we aim to learn from before changing the model's
+    # weights once. Count prompt and answer tokens across batches, excluding
+    # padding. At 50,000, two batches of 25,000 real tokens give one update.
     tokens_per_update: int = field(metadata={"min": 1})
 
     # Number of passes through all training examples.

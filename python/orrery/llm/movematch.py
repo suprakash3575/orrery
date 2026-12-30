@@ -40,14 +40,18 @@ class MoveMatch:
 
 def is_match(answer: Answer, move: str) -> bool:
     """Did the model finish the move and write exactly what the teacher wrote?"""
-    # If the limit cut the answer off after "hold", we don't know whether
-    # the model would have kept writing. Even a finished "hold " misses
-    # because the extra space changes the text.
+    # If the teacher wrote "hold", the model must write "hold" and then
+    # produce the end token to show it's finished. Running out of tokens
+    # after "hold" leaves the answer incomplete. Even one extra space
+    # before the end token makes the text different.
     return answer.stopped and answer.text == move
 
 
 def count_matches(examples: list[Example], answers: list[Answer]) -> MoveMatch:
-    """Count exact matches across all boards and on boards where the teacher launched.
+    """Count how often the model copied the teacher's move exactly.
+
+    Keep one count for all boards and a second count for just the boards
+    where the teacher launched at least one fleet.
 
     Supply one answer per example, in the same order. Each board counts
     once. A match requires the model to write the teacher's move exactly,
@@ -86,6 +90,7 @@ def move_match(
     model: Any, tokenizer: Any, examples: list[Example], cap: int, boards_per_call: int
 ) -> MoveMatch:
     """Show the model only the boards. Keep the teacher's moves for scoring."""
+
     if boards_per_call < 1:
         raise ValueError("boards_per_call must be positive")
     # Smaller groups use less memory. With five boards and two per call,
@@ -95,4 +100,5 @@ def move_match(
     for start in range(0, len(examples), boards_per_call):
         group = examples[start : start + boards_per_call]
         answers += generate_moves(model, tokenizer, [e.board for e in group], cap)
+
     return count_matches(examples, answers)

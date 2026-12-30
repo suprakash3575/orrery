@@ -116,7 +116,7 @@ def train_update(
     model: Qwen3ForCausalLM,
     optimizer: torch.optim.Optimizer,
     scheduler: torch.optim.lr_scheduler.LambdaLR,
-    update: list[Example],
+    update_examples: list[Example],
     pad_id: int,
     cfg: RunConfig,
     timer: Timers,
@@ -129,7 +129,7 @@ def train_update(
     with timer.phase("batching"):
         # An update is everything we learn from before changing the weights
         # once. A batch is the portion we can process together in memory.
-        batches = fill_batches(update, cfg.token_budget, pad_id)
+        batches = fill_batches(update_examples, cfg.token_budget, pad_id)
 
     # The learning rate controls the size of the weight change. Save it
     # now because scheduler.step() will prepare the next update's rate.

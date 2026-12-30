@@ -2,6 +2,7 @@ import hashlib
 import json
 import random
 from dataclasses import dataclass
+from operator import attrgetter
 from pathlib import Path
 from typing import Any
 
@@ -105,14 +106,17 @@ def load_examples(split: CheckedSplit, tokenizer: Any) -> list[Example]:
 
 def read_checked_split(report_path: Path, expected: str) -> CheckedSplit:
     """Return the split only if every check passed and no file changed since."""
+
     report = json.loads(report_path.read_text())
     if report.get("passed") is not True:
         raise SplitRefused(f"{report_path}: the split check did not pass")
+
     if report["split"] != expected:
         raise SplitRefused(f"{report_path} is the {report['split']} split, not {expected}")
-    # The report must have been checked the way this code counts. Example: a
-    # report from prompt-v1, read after the separator changed and the
-    # version became prompt-v2, checked tokens this code no longer builds.
+
+    # Changing the tokenizer or prompt format can change how many tokens
+    # an example uses. Only trust the report if it used the same tokenizer,
+    # prompt format and token limit as the trainer.
     for name, current in CURRENT_COUNTING.items():
         if report.get(name) != current:
             raise SplitRefused(
@@ -234,7 +238,7 @@ def fill_batches(examples: list[Example], token_budget: int, pad_id: int) -> lis
     return batches
 
 
-def cut_into_updates(order: list[Example], tokens_per_update: int) -> list[list[Example]]:
+def cut_into_updates(ordered_examples: list[Example], tokens_per_update: int) -> list[list[Example]]:
     """Group whole examples by real token count, before padding or sorting."""
     if tokens_per_update < 1:
         raise ValueError("tokens_per_update must be at least 1")
@@ -242,7 +246,7 @@ def cut_into_updates(order: list[Example], tokens_per_update: int) -> list[list[
     updates: list[list[Example]] = []
     current: list[Example] = []
     real = 0
-    for example in order:
+    for example in ordered_examples:
         # A single example can exceed the target. Keep it intact in its
         # own update. Only the batch budget is a hard memory limit.
         if current and real + example.length > tokens_per_update:
@@ -279,20 +283,29 @@ def epoch_updates(
 
     # shuffle() reorders a list in place. Copy it so every epoch starts
     # from the same input order, mixing turns from across the loaded games.
-    order = list(examples)
-    rng.shuffle(order)
+    ordered_examples = list(examples)
+    rng.shuffle(ordered_examples)
 
-    # Group similar lengths to reduce padding. Alternate direction so
-    # neighbouring windows meet long-to-long or short-to-short.
-    for index, start in enumerate(range(0, len(order), window)):
+    # An update can span two windows. If we always sort shortest first,
+    # the longest example in one window meets the shortest in the next.
+    # Reverse odd windows (1, 3, ...) so long examples meet long ones
+    # at one boundary and short examples meet short ones at the next.
+    #
+    # Each batch pads shorter examples to the length of the longest.
+    # If the two examples at the first boundary form a batch together:
+    #   Both windows shortest first: 470 and 400 need 470 - 400 = 70 pads.
+    #   Second window reversed:      470 and 450 need 470 - 450 = 20 pads.
+    for index, start in enumerate(range(0, len(ordered_examples), window)):
         stop = start + window
-        order[start:stop] = sorted(
-            order[start:stop], key=lambda example: example.length, reverse=index % 2 == 1
+        ordered_examples[start:stop] = sorted(
+            ordered_examples[start:stop],
+            key=attrgetter("length"),
+            reverse=index % 2 == 1,
         )
 
     # Cut once so an unfinished update can continue into the next window.
     # Shuffle whole updates to mix short and long examples across the epoch
     # without changing which examples contribute to each weight change.
-    updates = cut_into_updates(order, tokens_per_update)
+    updates = cut_into_updates(ordered_examples, tokens_per_update)
     rng.shuffle(updates)
     return updates
