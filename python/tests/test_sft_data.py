@@ -100,6 +100,16 @@ def example(length: int) -> Example:
     )
 
 
+def test_checked_split_records_exact_report_bytes(tmp_path):
+    path = write_passing_split(tmp_path)
+    original = path.read_bytes()
+    split = read_checked_split(path, expected="train")
+    # A trailing newline changes the file even though the parsed JSON is identical.
+    path.write_bytes(original + b"\n")
+    assert split.report_sha256 == hashlib.sha256(original).hexdigest()
+    assert read_checked_split(path, expected="train").report_sha256 != split.report_sha256
+
+
 def test_mask_covers_answer_and_end_token(tmp_path, stub_tokenizer):
     # Through the whole path a split takes: read the checked split, build its
     # sequences, batch them.
