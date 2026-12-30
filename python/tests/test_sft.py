@@ -32,6 +32,7 @@ from orrery.llm.sft import seed_everything
 from orrery.llm.sft_config import load_config, parse_config
 from orrery.llm.tensors import to_tensors
 from orrery.llm.timers import Timers
+from orrery.llm.tokenizer import CONTEXT_TOKENS
 
 if TYPE_CHECKING:
     from transformers import Qwen3ForCausalLM
@@ -659,6 +660,16 @@ def test_validation_rejects_cap_that_leaves_no_room_for_end_token(cfg):
         validation.ValidationData(examples, pad_id=0, cfg=replace(cfg, answer_cap=5))
 
 
+def test_validation_checks_the_longest_prompt_against_the_answer_cap(cfg):
+    examples = [make_example("a", "2>5 4"), make_example("ab", "hold")]
+    # The second prompt is one token longer. Both fit at the limit,
+    # but increasing the cap by one leaves room only for the first.
+    cap = CONTEXT_TOKENS - examples[1].first_answer_token
+    validation.ValidationData(examples, pad_id=0, cfg=replace(cfg, answer_cap=cap))
+    with pytest.raises(ValueError, match="longest validation prompt.*answer_cap.*token limit"):
+        validation.ValidationData(examples, pad_id=0, cfg=replace(cfg, answer_cap=cap + 1))
+
+
 @pytest.mark.parametrize("cap", [6, 7])
 def test_validation_weights_each_answer_token_equally(tiny, cfg, monkeypatch, cap):
     examples = [make_example("abc", "2>5 4"), make_example("a", "hold")]
@@ -687,7 +698,9 @@ def test_validation_weights_each_answer_token_equally(tiny, cfg, monkeypatch, ca
     loss_value, matches = validation.evaluate(tiny, AsciiTokenizer(), data, where="epoch 1")
     assert graded == [5, 6]
     assert loss_value == pytest.approx(16 / 11)  # 5 hold tokens and 6 launch tokens, including both ends.
-    assert matches == movematch.MoveMatchResult(2, 2, 1, 1)
+    assert matches == movematch.MoveMatchResult(
+        exact_matches=2, total_moves=2, exact_launch_matches=1, teacher_launch_moves=1
+    )
     assert not tiny.training
 
 
@@ -753,14 +766,33 @@ def test_validation_refuses_non_finite_loss(tiny, cfg, monkeypatch, bad):
     assert tiny.training
 
 
-def epoch_result(epoch=1, hits=15, loss=0.6, total=20):
+def epoch_result(epoch=1, hits=15, loss=0.6, total=20, *, launch_hits=0, launches=0):
     return validation.EpochResult(
         epoch=epoch,
         validation_loss=loss,
-        move_match_results=movematch.MoveMatchResult(hits, total, 0, 0),
+        move_match_results=movematch.MoveMatchResult(
+            exact_matches=hits,
+            total_moves=total,
+            exact_launch_matches=launch_hits,
+            teacher_launch_moves=launches,
+        ),
         train_seconds=3.0,
         real_tokens=600,
     )
+
+
+def test_result_constructors_require_named_fields():
+    # Even the first count must have a name so callers can't swap counts by position.
+    with pytest.raises(TypeError):
+        movematch.MoveMatchResult(15, total_moves=20, exact_launch_matches=3, teacher_launch_moves=5)
+    with pytest.raises(TypeError):
+        validation.EpochResult(
+            1,
+            validation_loss=0.6,
+            move_match_results=epoch_result().move_match_results,
+            train_seconds=3.0,
+            real_tokens=600,
+        )
 
 
 def test_best_epoch_breaks_ties_by_loss_then_epoch():
@@ -779,6 +811,19 @@ def test_best_epoch_rejects_different_validation_totals(hits):
     results = [epoch_result(), epoch_result(2, hits, 0.9, total=10)]
     with pytest.raises(ValueError, match="epoch 2 has 10 validation moves, expected 20"):
         validation.best_epoch(results)
+
+
+def test_best_epoch_rejects_different_teacher_launch_counts():
+    first = epoch_result(1, hits=15, launch_hits=3, launches=5)
+    second = epoch_result(2, hits=16, launch_hits=9, launches=12)
+    with pytest.raises(ValueError, match="epoch 2 has 12 teacher launches, expected 5"):
+        validation.best_epoch([first, second])
+
+
+def test_best_epoch_allows_more_correct_launches_on_the_same_boards():
+    first = epoch_result(1, hits=15, launch_hits=3, launches=5)
+    second = epoch_result(2, hits=16, launch_hits=4, launches=5)
+    assert validation.best_epoch([first, second]) is second
 
 
 @pytest.mark.parametrize("hits", [14, 15, 16])
@@ -801,19 +846,17 @@ def test_best_epoch_rejects_duplicate_epoch_numbers(hits):
     ],
 )
 def test_best_epoch_rejects_impossible_move_counts(hits, launch_hits, launches, message):
-    matches = movematch.MoveMatchResult(hits, 20, launch_hits, launches)
-    # replace() copies a valid epoch result and changes only its move counts.
+    result = epoch_result(hits=hits, launch_hits=launch_hits, launches=launches)
     # Check that best_epoch() raises ValueError for the expected reason.
     # For example, 9 matches on 3 launch turns must mention "launch matches".
     with pytest.raises(ValueError, match=message):
-        validation.best_epoch([replace(epoch_result(), move_match_results=matches)])
+        validation.best_epoch([result])
 
 
 @pytest.mark.parametrize("launch_hits", [5, 10])
 def test_best_epoch_accepts_valid_launch_and_hold_counts(launch_hits):
     # With ten launches and ten holds, 15 matches need at least five of each.
-    matches = movematch.MoveMatchResult(15, 20, launch_hits, 10)
-    result = replace(epoch_result(), move_match_results=matches)
+    result = epoch_result(hits=15, launch_hits=launch_hits, launches=10)
     assert validation.best_epoch([result]) is result
 
 

@@ -14,11 +14,13 @@ from typing import TYPE_CHECKING, Any
 import torch
 
 from .data import Batch, Example, fill_batches
+from .generate import fits
 from .loss import answer_logits, summed_answer_loss
 from .movematch import MoveMatchResult, evaluate_move_match
 from .sft import autocast
 from .sft_config import RunConfig
 from .tensors import to_tensors
+from .tokenizer import CONTEXT_TOKENS
 
 if TYPE_CHECKING:
     from transformers import Qwen3ForCausalLM
@@ -37,11 +39,20 @@ class ValidationData:
 
         # A move that takes 5 tokens needs a cap of at least 6. Without
         # the end token, even the right text counts as an unfinished move.
-        longest = max(example.answer_length for example in examples)
-        if cfg.answer_cap < longest:
+        longest_answer = max(example.answer_length for example in examples)
+        if cfg.answer_cap < longest_answer:
             raise ValueError(
                 f"answer_cap is {cfg.answer_cap}, but the longest validation answer "
-                f"needs {longest} tokens including the end token"
+                f"needs {longest_answer} tokens including the end token"
+            )
+
+        # Every board gets the same cap. The longest prompt leaves the least
+        # room for generation, even if its teacher move is short.
+        longest_prompt = max(example.first_answer_token for example in examples)
+        if not fits(longest_prompt, cfg.answer_cap):
+            raise ValueError(
+                f"the longest validation prompt has {longest_prompt:,} tokens and "
+                f"answer_cap is {cfg.answer_cap:,}, exceeding the {CONTEXT_TOKENS:,}-token limit"
             )
 
         # Keep file order for generation even if the caller later shuffles
@@ -51,7 +62,7 @@ class ValidationData:
         self._cfg = cfg
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class EpochResult:
     """Record how well the model played and how fast it trained for one epoch.
 
@@ -183,8 +194,8 @@ def best_epoch(results: list[EpochResult]) -> EpochResult:
     """Return the epoch with the highest overall share of exact moves.
 
     Supply one result per epoch in any order. Use the same validation
-    boards every epoch. Different move totals mean the scores cannot
-    cover the same boards.
+    boards and teacher moves every epoch. Both the number of boards
+    and the number of turns where the teacher launched must stay fixed.
 
     If epochs 1 and 2 both match 15 of 20 moves, compare their validation
     losses. Epoch 2 wins with a loss of 0.6 against epoch 1's 0.8. If both
@@ -203,6 +214,7 @@ def best_epoch(results: list[EpochResult]) -> EpochResult:
     # Each board counts as one move. If the first result covers 20 boards,
     # every other result must also cover 20, even when the leader changes.
     expected_moves = best.move_match_results.total_moves
+    expected_launches = best.move_match_results.teacher_launch_moves
 
     # Start a set with the first epoch number and remember every epoch we
     # check. For [1, 3, 1], we catch the repeated 1 even if epoch 3 leads.
@@ -224,6 +236,14 @@ def best_epoch(results: list[EpochResult]) -> EpochResult:
             raise ValueError(
                 f"epoch {candidate.epoch} has {actual_moves} validation moves, expected {expected_moves}"
             )
+        # The model can copy more launches as it learns. The teacher's
+        # recorded moves stay fixed, so 5 launch turns must stay 5.
+        actual_launches = candidate.move_match_results.teacher_launch_moves
+        if actual_launches != expected_launches:
+            raise ValueError(
+                f"epoch {candidate.epoch} has {actual_launches} teacher launches, expected {expected_launches}"
+            )
+
         if _is_better_epoch(candidate, best):
             best = candidate
     return best

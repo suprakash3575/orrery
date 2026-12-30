@@ -15,7 +15,7 @@ from .generate import Answer, generate_moves
 HOLD = "hold"  # textplay.HoldText in Go
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class MoveMatchResult:
     """Count each board once, even if its move launches several fleets."""
 
