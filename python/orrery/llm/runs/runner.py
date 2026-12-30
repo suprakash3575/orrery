@@ -8,6 +8,7 @@ import platform
 import subprocess
 from dataclasses import asdict, dataclass
 from time import perf_counter
+from typing import TYPE_CHECKING, Any
 
 import torch
 
@@ -16,6 +17,7 @@ from orrery.paths import REPOSITORY_ROOT
 from ..adamw import count_updates, make_optimizer, make_scheduler
 from ..data import CheckedSplit, Example, SplitRefused, epoch_updates, load_examples, read_checked_split
 from ..models import load_for_training, resolve_training_model
+from ..movematch import MoveMatchResult
 from ..sequence import PROMPT_VERSION
 from ..sft import seed_everything
 from ..sft_config import RunConfig
@@ -24,6 +26,9 @@ from ..tokenizer import TOKENIZER_REPO, TOKENIZER_REVISION, load_tokenizer
 from ..train import train_one_update
 from ..validation import EpochResult, ValidationData, best_epoch, evaluate
 from .run_result_writer import RunResultWriter
+
+if TYPE_CHECKING:
+    from transformers import Qwen3ForCausalLM
 
 logger = logging.getLogger(__name__)
 
@@ -192,15 +197,33 @@ def build_manifest(
     }
 
 
-def run(cfg: RunConfig, config_bytes: bytes) -> EpochResult:
-    """Run one configuration. Keep the records of completed work even on failure."""
+@dataclass(frozen=True, kw_only=True)
+class PreparedRun:
+    """Everything train() needs, checked and loaded by prepare()."""
+
+    cfg: RunConfig
+    manifest: dict[str, object]  # Describes the inputs and code. Saved once the folder is claimed.
+    model: Qwen3ForCausalLM  # On the training device. train() changes its weights.
+    tokenizer: Any
+    pad_id: int  # Token ID that fills the empty space in shorter rows.
+    training_examples: list[Example]
+    validation_data: ValidationData  # The same boards score the model before training and every epoch.
+    total_updates: int  # Weight changes in the whole run, after applying max_updates.
+    starting_loss: float  # Validation loss before the first weight change.
+    starting_matches: MoveMatchResult  # Moves already matched before the first weight change.
+
+
+def prepare(cfg: RunConfig, config_bytes: bytes) -> PreparedRun:
+    """Check the inputs, load the model and score it once. Write nothing.
+
+    Every step that can refuse the run belongs here. For example, a run
+    refused for warmup_updates = 5 can be retried with 2 and the same
+    out_dir, because the output folder doesn't exist yet.
+    """
     # Refuse a used folder now, before spending time on loading.
     if cfg.out_dir.exists():
         raise FileExistsError(f"{cfg.out_dir} already exists; choose a new out_dir")
 
-    # Finish every step that can refuse the run before claiming the output
-    # folder. For example, a run refused for warmup_updates = 5 can be retried
-    # with 2 and the same out_dir, because nothing was created.
     logger.info("Checking training and validation reports...")
     start = perf_counter()
     train_split = read_checked_split(cfg.train_report, expected="train")
@@ -251,11 +274,54 @@ def run(cfg: RunConfig, config_bytes: bytes) -> EpochResult:
     logger.info("Loading %s on %s for %d updates...", cfg.model, cfg.device, total_updates)
     model = load_for_training(cfg.model, len(tokenizer), cfg.seed, cfg.device)
 
+    # Run the whole validation once now. A mistake in it then stops the run in
+    # minutes, not after a first epoch of training that would be lost.
+    #
+    # It also gives a starting score. If the model matches 30% of moves now
+    # and 45% after epoch 1, training added 15 percentage points.
+    #
+    # AdamW has not reserved its memory yet, so validation has more room here
+    # than after an epoch. Passing makes a later out-of-memory error less
+    # likely but can't rule it out.
+    logger.info("Before training | Validating on %d boards...", len(validation_examples))
+    loss, matches = evaluate(model, tokenizer, data, where="before training")
+    logger.info(
+        "Before training | Validation loss %.4f | Matched %d/%d moves",
+        loss,
+        matches.matched_moves,
+        matches.total_moves,
+    )
+
+    return PreparedRun(
+        cfg=cfg,
+        manifest=manifest,
+        model=model,
+        tokenizer=tokenizer,
+        pad_id=pad_id,
+        training_examples=training_examples,
+        validation_data=data,
+        total_updates=total_updates,
+        starting_loss=loss,
+        starting_matches=matches,
+    )
+
+
+def train(prepared: PreparedRun) -> EpochResult:
+    """Claim the output folder, train, and return the best epoch.
+
+    Validate after every epoch. If a later step fails, the folder keeps the
+    records of the work already completed.
+    """
+    cfg = prepared.cfg
+    model = prepared.model
+    total_updates = prepared.total_updates
+
     # Another run may have claimed the folder while we were loading. The writer
     # creates it in one step, so only one of the two runs can continue.
     with RunResultWriter(cfg.out_dir, cfg.timers) as writer:
         logger.info("Writing results to %s", cfg.out_dir)
-        writer.write_manifest(manifest)
+        writer.write_manifest(prepared.manifest)
+        writer.write_starting_score(prepared.starting_loss, prepared.starting_matches)
         optimizer = make_optimizer(model, cfg)
         scheduler = make_scheduler(optimizer, cfg, total_updates)
         timer = Timers(cfg.device, enabled=cfg.timers)
@@ -274,14 +340,14 @@ def run(cfg: RunConfig, config_bytes: bytes) -> EpochResult:
 
             # Each group changes the weights once, even if it spans several batches.
             for group in epoch_updates(
-                training_examples, cfg.tokens_per_update, cfg.seed, epoch_index, cfg.window
+                prepared.training_examples, cfg.tokens_per_update, cfg.seed, epoch_index, cfg.window
             ):
                 result = train_one_update(
                     model,
                     optimizer,
                     scheduler,
                     group,
-                    pad_id,
+                    prepared.pad_id,
                     cfg,
                     timer,
                     # Give both numbers: the CSV counts from 0, the terminal from 1.
@@ -311,9 +377,14 @@ def run(cfg: RunConfig, config_bytes: bytes) -> EpochResult:
 
             # Score the model on the same validation boards after every epoch.
             logger.info(
-                "Epoch %d/%d | Validating on %d boards...", epoch, cfg.epochs, len(validation_examples)
+                "Epoch %d/%d | Validating on %d boards...",
+                epoch,
+                cfg.epochs,
+                prepared.starting_matches.total_moves,
             )
-            loss, matches = evaluate(model, tokenizer, data, where=f"epoch {epoch}")
+            loss, matches = evaluate(
+                model, prepared.tokenizer, prepared.validation_data, where=f"epoch {epoch}"
+            )
             current = EpochResult(
                 epoch=epoch,
                 validation_loss=loss,
@@ -340,3 +411,8 @@ def run(cfg: RunConfig, config_bytes: bytes) -> EpochResult:
                 return best
 
         raise RuntimeError(f"planned {total_updates} updates but completed {curr_update}")
+
+
+def run(cfg: RunConfig, config_bytes: bytes) -> EpochResult:
+    """Run one configuration from start to finish and return its best epoch."""
+    return train(prepare(cfg, config_bytes))

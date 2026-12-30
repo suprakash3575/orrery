@@ -14,6 +14,7 @@ from orrery.jsonio import write_json_atomic
 from ..timers import Timers
 
 if TYPE_CHECKING:
+    from ..movematch import MoveMatchResult
     from ..train import UpdateResult
     from ..validation import EpochResult
 
@@ -112,20 +113,40 @@ class RunResultWriter:
         if self.timers:
             self._row(self._timings, update, *(result.seconds[phase] for phase in Timers.PHASES))
 
+    def write_starting_score(self, validation_loss: float, matches: MoveMatchResult) -> None:
+        """Record the score before training as epoch 0, the first row of epochs.csv."""
+        # Nothing has been trained yet, so both training speed cells stay empty.
+        self._write_scores(0, validation_loss, matches, None, None)
+
     def write_epoch(self, result: EpochResult) -> None:
-        matches = result.move_match_results
+        self._write_scores(
+            result.epoch,
+            result.validation_loss,
+            result.move_match_results,
+            result.train_seconds,
+            result.real_tokens / result.train_seconds,
+        )
+
+    def _write_scores(
+        self,
+        epoch: int,
+        validation_loss: float,
+        matches: MoveMatchResult,
+        train_seconds: float | None,
+        tokens_per_second: float | None,
+    ) -> None:
         # A missing launch rate becomes an empty CSV cell. A zero means
         # there were launch turns and the model missed every one.
         self._row(
             self._epochs,
-            result.epoch,
-            result.validation_loss,
+            epoch,
+            validation_loss,
             matches.overall_match_rate,
             matches.launch_match_rate,
             matches.total_moves,
             matches.teacher_launch_moves,
-            result.train_seconds,
-            result.real_tokens / result.train_seconds,
+            train_seconds,
+            tokens_per_second,
         )
 
     def write_manifest(self, manifest: dict[str, object]) -> None:

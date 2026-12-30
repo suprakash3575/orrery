@@ -1071,7 +1071,12 @@ def test_runner_records_a_partial_final_epoch_and_protects_results(runner_config
     assert [row["update"] for row in timings] == ["0", "1", "2"]
     assert all(float(row[phase]) >= 0 for row in timings for phase in Timers.PHASES)
 
-    epochs = read_rows(output / "epochs.csv")
+    # Epoch 0 is the score before training, so it has no training speed.
+    start, *epochs = read_rows(output / "epochs.csv")
+    assert start["epoch"] == "0"
+    assert start["examples"] == "1"
+    assert float(start["validation_loss"]) > 0
+    assert (start["train_seconds"], start["real_tokens_per_second"]) == ("", "")
     assert [row["epoch"] for row in epochs] == ["1", "2"]
     for row in epochs:
         assert row["examples"] == "1"
@@ -1135,8 +1140,9 @@ def test_runner_keeps_earlier_best_epoch_and_skips_disabled_timings(runner_confi
 
     monkeypatch.setattr(runner, "evaluate", evaluate)
     best = runner.run(cfg, raw)
-    assert [where for _, where in calls] == ["epoch 1", "epoch 2"]
-    assert calls[0][0] is calls[1][0]
+    assert [where for _, where in calls] == ["before training", "epoch 1", "epoch 2"]
+    # Every score uses the same boards, so the scores can be compared.
+    assert calls[0][0] is calls[1][0] is calls[2][0]
     assert best.epoch == 1
     assert json.loads((cfg.out_dir / "best.json").read_text())["epoch"] == 1
     assert len(read_rows(cfg.out_dir / "updates.csv")) == 4
@@ -1204,7 +1210,8 @@ def test_failed_run_keeps_its_best_epoch_but_is_marked_failed(runner_config, mon
     states = []
 
     def fail_in_epoch_2(*args, where):
-        states.append(json.loads((cfg.out_dir / "status.json").read_text())["state"])
+        if where != "before training":
+            states.append(json.loads((cfg.out_dir / "status.json").read_text())["state"])
         if where == "epoch 2":
             raise FloatingPointError("bad loss")
         return original(*args, where=where)
@@ -1217,6 +1224,40 @@ def test_failed_run_keeps_its_best_epoch_but_is_marked_failed(runner_config, mon
     assert json.loads((cfg.out_dir / "best.json").read_text())["epoch"] == 1
     status = json.loads((cfg.out_dir / "status.json").read_text())
     assert status == {"state": "failed", "error": "FloatingPointError: bad loss"}
+
+
+def test_broken_validation_stops_the_run_before_training(runner_config, tmp_path, monkeypatch):
+    def out_of_memory(*args, where):
+        raise torch.OutOfMemoryError(where)
+
+    args = ["--config", str(runner_config())]
+    with monkeypatch.context() as patch:
+        patch.setattr(runner, "evaluate", out_of_memory)
+        patch.setattr(
+            runner, "train_one_update", lambda *a, **k: pytest.fail("must validate before training")
+        )
+        with pytest.raises(torch.OutOfMemoryError, match="before training"):
+            train_sft.main(args)
+    # No folder was claimed, so the same command works once validation does.
+    assert not (tmp_path / "tiny").exists()
+    assert train_sft.main(args) == 0
+
+
+def test_early_validation_does_not_change_training(runner_config, tmp_path, monkeypatch):
+    assert train_sft.main(["--config", str(runner_config(out_dir="with"))]) == 0
+    original = runner.evaluate
+
+    def skip_early_validation(*args, where):
+        if where == "before training":
+            return 0.5, movematch.MoveMatchResult(
+                total_moves=1, matched_moves=0, teacher_launch_moves=0, matched_teacher_launch_moves=0
+            )
+        return original(*args, where=where)
+
+    monkeypatch.setattr(runner, "evaluate", skip_early_validation)
+    assert train_sft.main(["--config", str(runner_config(out_dir="without"))]) == 0
+    for name in ("updates.csv", "best.json"):
+        assert (tmp_path / "with" / name).read_bytes() == (tmp_path / "without" / name).read_bytes()
 
 
 def test_unexpected_value_error_during_training_keeps_its_traceback(runner_config, monkeypatch):

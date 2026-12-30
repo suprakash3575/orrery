@@ -303,16 +303,21 @@ configuration at the new reports. Existing `RUNS` and `SFT_OUT` overrides
 still work for custom layouts.
 
 The [tiny configuration](configs/sft/tiny.toml) runs a small model on the
-CPU for up to three weight updates. It then scores 16 validation boards,
-evenly spaced through the split, eight at a time. This short run checks
-that the training loop works.
+CPU for up to three weight updates. It scores the same 16 validation boards
+before and after training, eight at a time. The boards are evenly spaced
+through the split. This short run checks that the training loop works.
+
+The score before training shows where the model started. It also catches a
+broken validation in minutes instead of after the first full epoch. Memory
+use grows once training starts, so a later out-of-memory error is still
+possible.
 
 The terminal shows data loading, completed updates, training loss and
 validation progress. Update numbers in `updates.csv` start at zero, so
 the first row corresponds to 1 of 3 completed updates. Progress goes to
 standard error and the final best epoch summary goes to standard output.
 
-Once its checks pass and the model is loaded, the trainer creates
+Once its checks and first validation pass, the trainer creates
 `runs/sft/tiny-001/`. A run refused before that can be retried with the
 same folder. The trainer refuses to overwrite an existing folder. For
 another run, change `out_dir` to `../../runs/sft/tiny-002`. Relative paths
@@ -324,8 +329,8 @@ are resolved from the configuration file's directory.
 | `status.json` | `running`, `completed` or `failed`, with the error. A run that was killed stays at `running`. |
 | `updates.csv` | Loss, learning rate, gradient size and token counts for each weight update. |
 | `timings.csv` | Time spent in each part of an update. With timers off, only the header is written. |
-| `epochs.csv` | Training speed and validation scores for each pass through the data, including a partial final pass. |
-| `best.json` | The best epoch so far and its validation scores. |
+| `epochs.csv` | Training speed and validation scores for each pass through the data, including a partial final pass. Epoch 0 is the score before training. |
+| `best.json` | The best trained epoch so far and its validation scores. Epoch 0 is never chosen. |
 
 The highest fraction of exact moves wins. Lower validation loss breaks a
 tie, followed by the earlier epoch. The trainer saves measurements only.
