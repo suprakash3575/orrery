@@ -648,31 +648,54 @@ def test_evaluate_move_match_keeps_file_order_and_counts_teacher_launches(monkey
 # 2.9 Validation
 
 
-def test_validation_weights_each_answer_token_equally(tiny, cfg, monkeypatch):
+def test_validation_rejects_empty_examples(cfg):
+    with pytest.raises(ValueError, match="at least one example"):
+        validation.ValidationData([], pad_id=0, cfg=cfg)
+
+
+def test_validation_rejects_cap_that_leaves_no_room_for_end_token(cfg):
     examples = [make_example("a", "hold"), make_example("abc", "2>5 4")]
-    batches = [make_batch([example], pad_id=0) for example in examples]
+    with pytest.raises(ValueError, match="answer_cap is 5.*needs 6 tokens"):
+        validation.ValidationData(examples, pad_id=0, cfg=replace(cfg, answer_cap=5))
+
+
+@pytest.mark.parametrize("cap", [6, 7])
+def test_validation_weights_each_answer_token_equally(tiny, cfg, monkeypatch, cap):
+    examples = [make_example("abc", "2>5 4"), make_example("a", "hold")]
+    # Fit one row per batch. Loss sees the shorter row first, while
+    # generation should still see both boards in their original order.
+    cfg = replace(cfg, answer_cap=cap, token_budget=examples[0].length)
+    data = validation.ValidationData(examples, pad_id=0, cfg=cfg)
+    examples.clear()
     penalties = iter([10.0, 6.0])
+    graded = []
 
     def loss(logits, targets):
         assert not tiny.training
         assert torch.is_inference_mode_enabled()
+        graded.append(targets.numel())
         return torch.tensor(next(penalties)), targets.numel()
 
+    def generate(model, tokenizer, boards, cap):
+        assert boards == ["abc", "a"]
+        assert cap == cfg.answer_cap
+        return [Answer("2>5 4", True), Answer("hold", True)]
+
     monkeypatch.setattr(validation, "summed_answer_loss", loss)
+    monkeypatch.setattr(movematch, "generate_moves", generate)
     tiny.eval()
-    loss_value, matches = validation.evaluate(
-        tiny, AsciiTokenizer(), batches, examples, replace(cfg, answer_cap=1)
-    )
+    loss_value, matches = validation.evaluate(tiny, AsciiTokenizer(), data)
+    assert graded == [5, 6]
     assert loss_value == pytest.approx(16 / 11)  # 5 hold tokens and 6 launch tokens, including both ends.
-    assert matches == movematch.MoveMatchResult(0, 2, 0, 1)
+    assert matches == movematch.MoveMatchResult(2, 2, 1, 1)
     assert not tiny.training
 
 
 def test_training_still_updates_after_validation(tiny, cfg):
     examples = [make_example("a", "hold")]
-    batches = [make_batch(examples, pad_id=0)]
+    data = validation.ValidationData(examples, pad_id=0, cfg=replace(cfg, answer_cap=5))
     before = tiny.lm_head.weight.detach().clone()
-    loss, _ = validation.evaluate(tiny, AsciiTokenizer(), batches, examples, replace(cfg, answer_cap=2))
+    loss, _ = validation.evaluate(tiny, AsciiTokenizer(), data)
     assert loss > 0
     assert tiny.training
     assert torch.equal(before, tiny.lm_head.weight)
@@ -687,16 +710,10 @@ def test_training_still_updates_after_validation(tiny, cfg):
 @pytest.mark.parametrize("bad", [float("nan"), float("inf")])
 def test_validation_refuses_non_finite_loss(tiny, cfg, monkeypatch, bad):
     examples = [make_example("a", "hold")]
-    batches = [make_batch(examples, pad_id=0)]
+    data = validation.ValidationData(examples, pad_id=0, cfg=cfg)
     monkeypatch.setattr(validation, "summed_answer_loss", lambda logits, targets: (torch.tensor(bad), 1))
     with pytest.raises(FloatingPointError, match="validation loss"):
-        validation.evaluate(tiny, None, batches, examples, cfg)
-    assert tiny.training
-
-
-def test_validation_rejects_empty_batches(tiny, cfg):
-    with pytest.raises(ValueError, match="at least one batch"):
-        validation.evaluate(tiny, None, [], [], cfg)
+        validation.evaluate(tiny, None, data)
     assert tiny.training
 
 

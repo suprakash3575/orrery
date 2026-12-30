@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
-from .data import Batch, Example
+from .data import Batch, Example, fill_batches
 from .loss import answer_logits, summed_answer_loss
 from .movematch import MoveMatchResult, evaluate_move_match
 from .sft import autocast
@@ -22,6 +22,33 @@ from .tensors import to_tensors
 
 if TYPE_CHECKING:
     from transformers import Qwen3ForCausalLM
+
+
+class ValidationData:
+    """Prepare the selected boards once, before training, and reuse them every epoch.
+
+    Apply any validation_limit before passing the examples here. Keep the
+    configuration with the data so generation uses the cap we checked.
+    """
+
+    def __init__(self, examples: list[Example], pad_id: int, cfg: RunConfig) -> None:
+        if not examples:
+            raise ValueError("validation needs at least one example")
+
+        # A move that takes 5 tokens needs a cap of at least 6. Without
+        # the end token, even the right text counts as an unfinished move.
+        longest = max(example.answer_length for example in examples)
+        if cfg.answer_cap < longest:
+            raise ValueError(
+                f"answer_cap is {cfg.answer_cap}, but the longest validation answer "
+                f"needs {longest} tokens including the end token"
+            )
+
+        # Keep file order for generation even if the caller later shuffles
+        # its list. fill_batches sorts a separate copy by length for loss.
+        self._examples = examples.copy()
+        self._batches = fill_batches(self._examples, cfg.token_budget, pad_id)
+        self._cfg = cfg
 
 
 @dataclass(frozen=True)
@@ -54,9 +81,6 @@ def validation_loss(model: Qwen3ForCausalLM, val_batches: list[Batch], cfg: RunC
     and any padding added to make rows the same length are excluded.
     Call evaluate() to put the model in evaluation mode before scoring.
     """
-    if not val_batches:
-        raise ValueError("validation needs at least one batch")
-
     # Give each answer token equal weight. If two batches have penalties
     # of 4 over 2 tokens and 6 over 6 tokens, the mean is 10 / 8 = 1.25.
     loss_sum = torch.zeros((), device=cfg.device)
@@ -78,29 +102,27 @@ def validation_loss(model: Qwen3ForCausalLM, val_batches: list[Batch], cfg: RunC
 def evaluate(
     model: Qwen3ForCausalLM,
     tokenizer: Any,
-    val_batches: list[Batch],
-    val_examples: list[Example],
-    cfg: RunConfig,
+    data: ValidationData,
 ) -> tuple[float, MoveMatchResult]:
     """Return the validation loss and move match results for the same boards.
 
-    Build val_batches from val_examples so both checks cover the same moves.
     For example, suppose the teacher wrote "hold" on one board.
 
-    1. For loss, use the teacher's answer in val_batches. Once the model
+    1. For loss, use the teacher's answer in the batch. Once the model
        has seen "hold", we score how well it predicts the end token.
-    2. For move match, show the model only the board from val_examples.
+    2. For move match, show the model only the board.
        It earns a match if it writes "hold" exactly and then stops.
 
     The model returns to its previous mode even if either check fails.
     """
+    cfg = data._cfg
     was_training = model.training
     model.eval()
     try:
         with torch.inference_mode(), autocast(cfg):
-            loss = validation_loss(model, val_batches, cfg)
+            loss = validation_loss(model, data._batches, cfg)
             move_match_results = evaluate_move_match(
-                model, tokenizer, val_examples, cfg.answer_cap, cfg.eval_boards_per_call
+                model, tokenizer, data._examples, cfg.answer_cap, cfg.eval_boards_per_call
             )
             return loss, move_match_results
     finally:
