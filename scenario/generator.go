@@ -186,9 +186,16 @@ func planetAt(id int, position game.Vec2, owner, ships, production int) game.Pla
 // its mirror are each other's closest neighbour.
 func placePair(rng *rand.Rand, config game.Config, placed []game.Planet, radius float64) (game.Vec2, game.Vec2, error) {
 	for range maxPlacementAttempts {
+		// Round each product before mirrorAbout subtracts it. On some chips,
+		// such as Apple's, Go may otherwise do both steps in one instruction
+		// that rounds only once. The last digit can then differ between
+		// machines, so one seed would give two maps. For seed 0, planet 8:
+		//   rounded twice    y = 28.15392888448602
+		//   rounded once     y = 28.153928884486024
+		// Go never combines steps across an explicit float64 conversion.
 		position := game.Vec2{
-			X: rng.Float64() * config.Width,
-			Y: rng.Float64() * config.Height,
+			X: float64(rng.Float64() * config.Width),
+			Y: float64(rng.Float64() * config.Height),
 		}
 		mirror := mirrorAbout(config.Sun, position)
 		if legalPlacement(config, placed, position, radius) &&

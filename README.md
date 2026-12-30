@@ -273,7 +273,7 @@ With a checked training split, run this from `python/` to measure padding
 before training.
 
 ```bash
-uv run --group llm python -m scripts.sft_batches ../runs/o2/reports/train/split-report.json \
+uv run --group llm python -m scripts.sft_batches ../runs/datasets/teacher-v1/reports/train/split-report.json \
   --seed 1 --window 1000 --tokens-per-update 50000 --token-budget 25000
 ```
 
@@ -282,6 +282,59 @@ padding. Each weight change groups whole examples up to a target of 50,000 real
 tokens. Each batch fits 25,000 tokens including padding. Lowering the batch
 budget can split the work into more batches while keeping the same examples
 together for each weight change.
+
+## Train on the teacher's moves
+
+Keep teacher examples in `runs/datasets/teacher-v1/`, with one directory
+per lineup under `train/` and `validation/`. Each check writes its split
+report under `reports/train/` or `reports/validation/` in the same dataset.
+Run these commands from the repository root. Repeat both checks after
+moving a dataset to refresh the absolute paths in the reports.
+
+```bash
+make sft-check SPLIT=train
+make sft-check SPLIT=validation
+make sft-train CONFIG=configs/sft/tiny.toml
+```
+
+For a different dataset, pass `SFT_DATASET=runs/datasets/teacher-v2` to
+both checks and point `train_report` and `validation_report` in the training
+configuration at the new reports. Existing `RUNS` and `SFT_OUT` overrides
+still work for custom layouts.
+
+The [tiny configuration](configs/sft/tiny.toml) runs a small model on the
+CPU for up to three weight updates. It scores the same 16 validation boards
+before and after training, eight at a time. The boards are evenly spaced
+through the split. This short run checks that the training loop works.
+
+The score before training shows where the model started. It also catches a
+broken validation in minutes instead of after the first full epoch. Memory
+use grows once training starts, so a later out-of-memory error is still
+possible.
+
+The terminal shows data loading, completed updates, training loss and
+validation progress. Update numbers in `updates.csv` start at zero, so
+the first row corresponds to 1 of 3 completed updates. Progress goes to
+standard error and the final best epoch summary goes to standard output.
+
+Once its checks and first validation pass, the trainer creates
+`runs/sft/tiny-001/`. A run refused before that can be retried with the
+same folder. The trainer refuses to overwrite an existing folder. For
+another run, change `out_dir` to `../../runs/sft/tiny-002`. Relative paths
+are resolved from the configuration file's directory.
+
+| File | What it records |
+|---|---|
+| `manifest.json` | Settings, dataset hashes, hardware and software versions, and the planned number of updates. Git fields are `null` when unavailable. |
+| `status.json` | `running`, `completed` or `failed`, with the error. A run that was killed stays at `running`. |
+| `updates.csv` | Loss, learning rate, gradient size and token counts for each weight update. |
+| `timings.csv` | Time spent in each part of an update. With timers off, only the header is written. |
+| `epochs.csv` | Training speed and validation scores for each pass through the data, including a partial final pass. Epoch 0 is the score before training. |
+| `best.json` | The best trained epoch so far and its validation scores. Epoch 0 is never chosen. |
+
+The highest fraction of exact moves wins. Lower validation loss breaks a
+tie, followed by the earlier epoch. The trainer saves measurements only.
+It does not save a copy of the trained weights.
 
 ## Run the checks
 

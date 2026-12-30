@@ -276,7 +276,7 @@ def read_runs(run_dirs: list[Path], split: str, config_path: Path, failures: Fai
 
     Every problem check_manifest finds is added to failures with the run's
     directory in front. For example:
-        runs/o2/train/random: run's seeds [990000, 1000010) are not all
+        train/random: run's seeds [990000, 1000010) are not all
         inside the train split [0, 1000000)
     """
 
@@ -305,8 +305,8 @@ def check_lineups(runs: list[RunDirectory], failures: Failures) -> dict[str, Run
 
     A run's lineup is its manifest's opponent. Three problems are possible,
     each recorded as one failure:
-        runs/o2/train/x: opponent 'heuristic-v1:...' is not a lineup of the game mix
-        lineup random|v2|random has 2 run directories: runs/o2/train/a, runs/o2/train/b
+        train/x: opponent 'heuristic-v1:...' is not a lineup of the game mix
+        lineup random|v2|random has 2 run directories: train/a, train/b
         lineup v2-epsilon has no run directory
     The same directory given twice on the command line shows up as a lineup
     with 2 run directories, so it needs no check of its own.
@@ -353,7 +353,7 @@ def check_seed_overlaps(runs: list[RunDirectory], failures: Failures) -> None:
 
     Every pair of runs is compared, in command-line order, and each pair
     that shares seeds records one failure, naming the shared seeds:
-        runs/o2/train/v2-r-r [10, 24) and runs/o2/train/r-v2-r [20, 33) share seeds [20, 24)
+        train/v2-r-r [10, 24) and train/r-v2-r [20, 33) share seeds [20, 24)
 
     Two kinds of run are skipped, because another function has already
     reported them and a second message would only repeat it:
@@ -400,12 +400,12 @@ def check_complete_games(runs: list[RunDirectory], failures: Failures) -> None:
     would still count towards its lineup's share of seeds.
 
     Each problem records one failure, naming the run and the seed:
-        runs/o2/train/v2 seed 12: seat 3 has no game record
-        runs/o2/train/v2 seed 12: seat 1 has 2 game records
-        runs/o2/train/v2 seed 12: seat 2's game is 'failed', not completed
+        train/v2 seed 12: seat 3 has no game record
+        train/v2 seed 12: seat 1 has 2 game records
+        train/v2 seed 12: seat 2's game is 'failed', not completed
     and, for records that are not a seat-game of this run:
-        runs/o2/train/v2: 1 game record has no whole-number seed and seat
-        runs/o2/train/v2: game record for seed 40, seat 0 is outside this run's seeds [0, 10) or seats 0 to 3
+        train/v2: 1 game record has no whole-number seed and seat
+        train/v2: game record for seed 40, seat 0 is outside this run's seeds [0, 10) or seats 0 to 3
 
     A run with no seed range is skipped: its manifest is wrong, and
     read_runs has already reported it. A directory given twice on the
@@ -487,10 +487,10 @@ def check_reports(runs: list[RunDirectory], split: str, failures: Failures) -> d
     It never recounts quietly. A file that changed by accident must be
     looked at before it is used, so each rejected report records one
     failure, naming the run and every reason:
-        runs/o2/train/v2: no check-report.json: run check_sft_dataset.py first
-        runs/o2/train/v2: check-report.json records a failed check: fix the
+        train/v2: no check-report.json: run check_sft_dataset.py first
+        train/v2: check-report.json records a failed check: fix the
         problems it lists, then run check_sft_dataset.py again
-        runs/o2/train/v2: report is out of date: run check_sft_dataset.py
+        train/v2: report is out of date: run check_sft_dataset.py
         again (tokenizer_revision is 'abc', expected 'da87...')
 
     Returns each accepted run's totals, keyed by its directory. A rejected
@@ -747,7 +747,7 @@ def build_split_report(
     The report module takes plain values only, so this is where the runs are
     turned into (lineup name, directory as text, examples SHA-256) records.
     Example: the run matched to v2|random|random becomes
-        LineupRun(name="v2|random|random", directory="runs/o2/train/v2-r-r",
+        LineupRun(name="v2|random|random", directory="train/v2-r-r",
                   examples_sha256="3f2a...")
 
     The split passes only if no check recorded a failure. The share table

@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import csv
+import hashlib
+import json
+import logging
 import random
 import re
+import subprocess
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -22,22 +27,25 @@ from orrery.llm.adamw import (
     make_scheduler,
     total_grad_norm,
 )
-from orrery.llm.data import Example, make_batch
+from orrery.llm.data import CURRENT_COUNTING, Example, make_batch
 from orrery.llm.generate import Answer
 from orrery.llm.loss import answer_logits, graded_tokens_count, summed_answer_loss
 from orrery.llm.models import Models, build_tiny_model, load_for_training
 from orrery.llm.movematch import count_matches, is_match
+from orrery.llm.runs import runner
+from orrery.llm.runs.run_result_writer import RunResultWriter
 from orrery.llm.sequence import build_training_sequence
 from orrery.llm.sft import seed_everything
 from orrery.llm.sft_config import load_config, parse_config
 from orrery.llm.tensors import to_tensors
 from orrery.llm.timers import Timers
 from orrery.llm.tokenizer import CONTEXT_TOKENS
+from scripts import train_sft
 
 if TYPE_CHECKING:
     from transformers import Qwen3ForCausalLM
 
-TINY_CONFIG = REPOSITORY_ROOT / "configs" / "o3" / "tiny.toml"
+TINY_CONFIG = REPOSITORY_ROOT / "configs" / "sft" / "tiny.toml"
 
 
 def write_config(path: Path, key: str, line: str) -> None:
@@ -56,11 +64,11 @@ def test_tiny_config_loads():
     assert cfg.model == "tiny"
     assert cfg.window == 1000
     assert cfg.max_grad_norm == 1.0
-    reports = REPOSITORY_ROOT / "runs" / "o2" / "reports"
+    reports = REPOSITORY_ROOT / "runs" / "datasets" / "teacher-v1" / "reports"
     assert cfg.train_report == (reports / "train" / "split-report.json").resolve()
     assert cfg.validation_report == (reports / "validation" / "split-report.json").resolve()
     # Read from the config's folder, not from wherever the tests run.
-    assert cfg.out_dir == (REPOSITORY_ROOT / "runs" / "o3" / "tiny").resolve()
+    assert cfg.out_dir == (REPOSITORY_ROOT / "runs" / "sft" / "tiny-001").resolve()
 
 
 @pytest.mark.parametrize("seed", [-(2**63), 2**64 - 1])
@@ -594,8 +602,8 @@ def test_count_matches_counts_each_board_once_even_with_multiple_launches():
     # Board B has the right text but ran out of tokens before writing the end token.
     answers = [Answer(launches, True), Answer("2>5 4", False), Answer("hold", True)]
     score = count_matches(examples, answers)
-    assert (score.exact_matches, score.total_moves) == (2, 3)
-    assert (score.exact_launch_matches, score.teacher_launch_moves) == (1, 2)
+    assert (score.matched_moves, score.total_moves) == (2, 3)
+    assert (score.matched_teacher_launch_moves, score.teacher_launch_moves) == (1, 2)
     assert score.launch_match_rate == 0.5
 
 
@@ -615,8 +623,8 @@ def test_launch_turn_match_leaves_out_holds():
     examples = [make_example("a", "hold"), make_example("b", "hold"), make_example("c", "2>5 4")]
     answers = [Answer("hold", True), Answer("hold", True), Answer("2>5 4", True)]
     m = count_matches(examples, answers)
-    assert (m.exact_matches, m.total_moves) == (3, 3)
-    assert (m.exact_launch_matches, m.teacher_launch_moves) == (1, 1)
+    assert (m.matched_moves, m.total_moves) == (3, 3)
+    assert (m.matched_teacher_launch_moves, m.teacher_launch_moves) == (1, 1)
 
 
 def test_launch_match_rate_is_none_without_launch_turns():
@@ -699,7 +707,7 @@ def test_validation_weights_each_answer_token_equally(tiny, cfg, monkeypatch, ca
     assert graded == [5, 6]
     assert loss_value == pytest.approx(16 / 11)  # 5 hold tokens and 6 launch tokens, including both ends.
     assert matches == movematch.MoveMatchResult(
-        exact_matches=2, total_moves=2, exact_launch_matches=1, teacher_launch_moves=1
+        matched_moves=2, total_moves=2, matched_teacher_launch_moves=1, teacher_launch_moves=1
     )
     assert not tiny.training
 
@@ -771,9 +779,9 @@ def epoch_result(epoch=1, hits=15, loss=0.6, total=20, *, launch_hits=0, launche
         epoch=epoch,
         validation_loss=loss,
         move_match_results=movematch.MoveMatchResult(
-            exact_matches=hits,
+            matched_moves=hits,
             total_moves=total,
-            exact_launch_matches=launch_hits,
+            matched_teacher_launch_moves=launch_hits,
             teacher_launch_moves=launches,
         ),
         train_seconds=3.0,
@@ -784,7 +792,7 @@ def epoch_result(epoch=1, hits=15, loss=0.6, total=20, *, launch_hits=0, launche
 def test_result_constructors_require_named_fields():
     # Even the first count must have a name so callers can't swap counts by position.
     with pytest.raises(TypeError):
-        movematch.MoveMatchResult(15, total_moves=20, exact_launch_matches=3, teacher_launch_moves=5)
+        movematch.MoveMatchResult(15, total_moves=20, matched_teacher_launch_moves=3, teacher_launch_moves=5)
     with pytest.raises(TypeError):
         validation.EpochResult(
             1,
@@ -889,3 +897,437 @@ def test_best_epoch_rejects_invalid_result(invalid, message):
 def test_best_epoch_rejects_non_finite_loss_even_when_match_rates_differ(bad):
     with pytest.raises(FloatingPointError, match="epoch 2 validation loss"):
         validation.best_epoch([epoch_result(), epoch_result(2, 20, bad)])
+
+
+# 2.10 Run supervised fine-tuning and record the results
+
+
+@pytest.mark.parametrize(
+    ("train_n", "val_n", "updates", "warmup", "message"),
+    [
+        (0, 1, 0, 0, "train split"),
+        (1, 0, 1, 0, "validation split"),
+        (1, 1, 0, 0, "no updates"),
+        (1, 1, 3, 3, "warmup_updates"),
+        (1, 1, 3, 4, "warmup_updates"),
+    ],
+)
+def test_pre_run_validation_rejects_unusable_runs(cfg, train_n, val_n, updates, warmup, message):
+    examples = [make_example("a", "hold")]
+    with pytest.raises(ValueError, match=message):
+        runner.pre_run_validation(
+            examples * train_n, examples * val_n, updates, replace(cfg, warmup_updates=warmup)
+        )
+
+
+def test_pre_run_validation_rejects_oversized_training_example(cfg):
+    examples = [make_example("a", "hold")]
+    with pytest.raises(ValueError, match="token_budget"):
+        runner.pre_run_validation(examples, examples, 3, replace(cfg, token_budget=1))
+
+
+def test_spread_sample_reaches_every_part_of_the_file():
+    # Three games of four boards. The first three boards would all be game 0.
+    examples = [
+        replace(make_example("a", "hold"), seed=game, turn=turn) for game in range(3) for turn in range(4)
+    ]
+    assert [e.seed for e in runner.spread_sample(examples, 3)] == [0, 1, 2]
+    # 12 boards and a limit of 5 give positions 0, 2, 4, 7 and 9.
+    assert runner.spread_sample(examples, 5) == [examples[i] for i in (0, 2, 4, 7, 9)]
+
+
+@pytest.mark.parametrize("limit", [0, 2, 3])
+def test_spread_sample_keeps_every_example_when_the_limit_allows(limit):
+    examples = [make_example("a", "hold"), make_example("b", "hold")]
+    assert runner.spread_sample(examples, limit) == examples
+
+
+def write_runner_split(root, split, moves):
+    """Two checked splits can both contain a run named v2."""
+    folder = root / split
+    folder.mkdir()
+    rows = [
+        {"seed": 1 if split == "train" else 2, "seat": 0, "turn": turn, "board": "a", "move": move}
+        for turn, move in enumerate(moves)
+    ]
+    data = "".join(json.dumps(row) + "\n" for row in rows).encode()
+    (folder / "examples.jsonl").write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
+    check = {"passed": True, "split": split, "examples_sha256": digest}
+    (folder / "check-report.json").write_text(json.dumps(check))
+    entry = {"name": "v2", "directory": str(folder), "examples_sha256": digest}
+    report = {"passed": True, "split": split, "runs": [entry], **CURRENT_COUNTING}
+    (folder / "split-report.json").write_text(json.dumps(report))
+
+
+@pytest.mark.parametrize("backend", ["cpu", "mps"])
+def test_describe_device_records_the_mac_chip(monkeypatch, backend):
+    monkeypatch.setattr(runner.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(runner.platform, "processor", lambda: "arm64")
+    monkeypatch.setattr(runner.subprocess, "check_output", lambda *args, **kwargs: "Apple M5\n")
+    assert runner.describe_device(backend) == runner.DeviceInfo(backend=backend, name="Apple M5")
+
+
+def test_describe_device_records_cuda_and_driver_versions(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda: "Test GPU")
+    monkeypatch.setattr(torch.version, "cuda", "13.0")
+    monkeypatch.setattr(runner.subprocess, "check_output", lambda *args, **kwargs: "580.65\n")
+    assert runner.describe_device("cuda") == runner.CudaDeviceInfo(
+        backend="cuda", name="Test GPU", cuda="13.0", driver="580.65"
+    )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [FileNotFoundError(), subprocess.CalledProcessError(1, "sysctl"), subprocess.TimeoutExpired("sysctl", 5)],
+)
+def test_describe_device_falls_back_to_mac_architecture(monkeypatch, error):
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(runner.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(runner.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(runner.subprocess, "check_output", fail)
+    assert runner.describe_device("mps").name == "arm64"
+
+
+@pytest.mark.parametrize("output", ["", "580.65\n580.65\n"])
+def test_describe_device_handles_empty_or_repeated_driver_output(monkeypatch, output):
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda: "Test GPU")
+    monkeypatch.setattr(runner.subprocess, "check_output", lambda *args, **kwargs: output)
+    device = runner.describe_device("cuda")
+    assert device.name == "Test GPU"
+    assert device.driver == ("580.65" if output else None)
+
+
+@pytest.fixture
+def runner_config(tmp_path, monkeypatch):
+    write_runner_split(tmp_path, "train", ["hold", "2>5 4"])
+    write_runner_split(tmp_path, "validation", ["hold", "3>7 1"])
+    monkeypatch.setattr(runner, "load_tokenizer", AsciiTokenizer)
+    monkeypatch.setattr(
+        runner, "describe_device", lambda device: runner.DeviceInfo(backend=device, name="test CPU")
+    )
+
+    def configure(**changes):
+        # Each example has 13 or 14 tokens, so 14 tokens per update gives
+        # two updates per epoch. The third update starts a second epoch.
+        values = {
+            "train_report": "train/split-report.json",
+            "validation_report": "validation/split-report.json",
+            "out_dir": "tiny",
+            "epochs": 2,
+            "tokens_per_update": 14,
+            "answer_cap": 6,
+            "validation_limit": 1,
+            **changes,
+        }
+        text = TINY_CONFIG.read_text()
+        for key, value in values.items():
+            text = re.sub(rf"^{key} = .*", f"{key} = {json.dumps(value)}", text, flags=re.MULTILINE)
+        path = tmp_path / "tiny.toml"
+        path.write_text(text)
+        return path
+
+    return configure
+
+
+def read_rows(path):
+    with path.open(newline="") as file:
+        return list(csv.DictReader(file))
+
+
+def test_runner_records_a_partial_final_epoch_and_protects_results(runner_config, tmp_path, capsys, caplog):
+    caplog.set_level(logging.INFO, logger="orrery.llm")
+    path = runner_config()
+    args = ["--config", str(path)]
+    assert train_sft.main(args) == 0
+    # The console counts completed updates across epochs. The CSV keeps
+    # the zero-based update number used by the learning rate schedule.
+    progress = [line.split(" | Loss")[0] for line in caplog.messages if " | Completed " in line]
+    assert progress == [
+        "Epoch 1/2 | Completed 1/3 updates",
+        "Epoch 1/2 | Completed 2/3 updates",
+        "Epoch 2/2 | Completed 3/3 updates",
+    ]
+    assert "Epoch 2/2 | Validation loss" in caplog.text
+    assert "Generated validation moves for 1/1 boards" in caplog.messages
+    output = tmp_path / "tiny"
+    files = {p.name: p.read_bytes() for p in output.iterdir()}
+    assert set(files) == {
+        "updates.csv",
+        "timings.csv",
+        "epochs.csv",
+        "manifest.json",
+        "best.json",
+        "status.json",
+    }
+    assert json.loads(files["status.json"]) == {"state": "completed", "error": None}
+
+    updates = read_rows(output / "updates.csv")
+    assert [(row["epoch"], row["update"]) for row in updates] == [("1", "0"), ("1", "1"), ("2", "2")]
+    assert [float(row["learning_rate"]) for row in updates] == pytest.approx([0.0005, 0.001, 0.001])
+    timings = read_rows(output / "timings.csv")
+    assert [row["update"] for row in timings] == ["0", "1", "2"]
+    assert all(float(row[phase]) >= 0 for row in timings for phase in Timers.PHASES)
+
+    # Epoch 0 is the score before training, so it has no training speed.
+    start, *epochs = read_rows(output / "epochs.csv")
+    assert start["epoch"] == "0"
+    assert start["examples"] == "1"
+    assert float(start["validation_loss"]) > 0
+    assert (start["train_seconds"], start["real_tokens_per_second"]) == ("", "")
+    assert [row["epoch"] for row in epochs] == ["1", "2"]
+    for row in epochs:
+        assert row["examples"] == "1"
+        assert row["teacher_launch_move_match_rate"] == ""  # The first validation move is a hold.
+        tokens = sum(int(u["real_tokens"]) for u in updates if u["epoch"] == row["epoch"])
+        assert float(row["real_tokens_per_second"]) == pytest.approx(tokens / float(row["train_seconds"]))
+
+    best = json.loads(files["best.json"])
+    assert best["teacher_launch_move_match_rate"] is None
+    # Both files must use the same name for the same score.
+    assert float(epochs[best["epoch"] - 1]["move_match_rate"]) == best["move_match_rate"]
+    assert f"best epoch {best['epoch']}" in capsys.readouterr().out
+    manifest = json.loads(files["manifest.json"])
+    assert manifest["config_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert manifest["device"] == {"backend": "cpu", "name": "test CPU"}
+    assert manifest["planned_updates"] == len(updates)
+    for split in ("train", "validation"):
+        report = (tmp_path / split / "split-report.json").read_bytes()
+        examples = (tmp_path / split / "examples.jsonl").read_bytes()
+        assert manifest["split_reports"][split] == hashlib.sha256(report).hexdigest()
+        assert manifest["examples_sha256"][f"{split}/v2"] == hashlib.sha256(examples).hexdigest()
+
+    assert train_sft.main(args) == 1
+    assert str(output) in capsys.readouterr().err
+    assert files == {p.name: p.read_bytes() for p in output.iterdir()}
+
+
+@pytest.mark.parametrize("missing", ["git", "checkout"])
+def test_runner_finishes_without_git_metadata(runner_config, monkeypatch, tmp_path, missing):
+    if missing == "git":
+        # Keep the checkout but give the runner an empty command search path.
+        monkeypatch.setenv("PATH", str(tmp_path))
+    else:
+        # A source copy on a training machine can have no .git directory.
+        monkeypatch.setattr(runner, "REPOSITORY_ROOT", tmp_path)
+
+    cfg, raw = load_config(runner_config(max_updates=1, warmup_updates=0))
+    best = runner.run(cfg, raw)
+    manifest = json.loads((cfg.out_dir / "manifest.json").read_text())
+    assert manifest["commit"] is None
+    assert manifest["uncommitted_changes"] is None
+    assert manifest["untracked_source_files"] is None
+    assert manifest["config_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert best.epoch == 1
+
+
+def test_runner_keeps_earlier_best_epoch_and_skips_disabled_timings(runner_config, monkeypatch):
+    cfg, raw = load_config(runner_config(max_updates=0, validation_limit=0, timers=False))
+    calls = []
+
+    def evaluate(model, tokenizer, data, *, where):
+        calls.append((data, where))
+        # Epoch 1 copies both moves. Epoch 2 misses the one launch.
+        launch_hits = 1 if where == "epoch 1" else 0
+        return 0.5, movematch.MoveMatchResult(
+            matched_moves=1 + launch_hits,
+            total_moves=2,
+            matched_teacher_launch_moves=launch_hits,
+            teacher_launch_moves=1,
+        )
+
+    monkeypatch.setattr(runner, "evaluate", evaluate)
+    best = runner.run(cfg, raw)
+    assert [where for _, where in calls] == ["before training", "epoch 1", "epoch 2"]
+    # Every score uses the same boards, so the scores can be compared.
+    assert calls[0][0] is calls[1][0] is calls[2][0]
+    assert best.epoch == 1
+    assert json.loads((cfg.out_dir / "best.json").read_text())["epoch"] == 1
+    assert len(read_rows(cfg.out_dir / "updates.csv")) == 4
+    assert (cfg.out_dir / "timings.csv").read_text().splitlines() == [",".join(("update", *Timers.PHASES))]
+
+
+@pytest.mark.parametrize("split", ["train", "validation"])
+def test_runner_can_retry_after_fixing_a_stale_report(runner_config, tmp_path, capsys, split):
+    args = ["--config", str(runner_config(max_updates=1, warmup_updates=0))]
+    path = tmp_path / split / "split-report.json"
+    original = path.read_bytes()
+    report = json.loads(original)
+    report["runs"][0]["directory"] = str(tmp_path / "old-checkout")
+    path.write_text(json.dumps(report))
+
+    assert train_sft.main(args) == 1
+    assert "old-checkout" in capsys.readouterr().err
+    assert not (tmp_path / "tiny").exists()
+
+    # Only the report changes. The same command can still claim the output folder.
+    path.write_bytes(original)
+    assert train_sft.main(args) == 0
+    assert (tmp_path / "tiny" / "best.json").is_file()
+
+
+def test_runner_rejects_warmup_before_loading_weights(runner_config, monkeypatch, capsys):
+    def unexpected_load(*args):
+        pytest.fail("invalid settings must fail before loading the model")
+
+    monkeypatch.setattr(runner, "load_for_training", unexpected_load)
+    assert train_sft.main(["--config", str(runner_config(warmup_updates=3))]) == 1
+    assert "warmup_updates" in capsys.readouterr().err
+
+
+def test_runner_can_retry_after_fixing_settings(runner_config, tmp_path):
+    assert train_sft.main(["--config", str(runner_config(warmup_updates=3))]) == 1
+    assert not (tmp_path / "tiny").exists()
+    # The corrected settings keep the same out_dir.
+    assert train_sft.main(["--config", str(runner_config(warmup_updates=2))]) == 0
+    assert (tmp_path / "tiny" / "best.json").is_file()
+
+
+def test_runner_can_retry_after_the_model_fails_to_load(runner_config, tmp_path, monkeypatch):
+    def fail(*args):
+        raise OSError("download failed")
+
+    args = ["--config", str(runner_config())]
+    with monkeypatch.context() as patch:
+        patch.setattr(runner, "load_for_training", fail)
+        assert train_sft.main(args) == 1
+    assert not (tmp_path / "tiny").exists()
+    assert train_sft.main(args) == 0
+
+
+def test_runner_refuses_a_used_folder_before_loading(runner_config, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(runner, "load_tokenizer", lambda: pytest.fail("must refuse before loading"))
+    (tmp_path / "tiny").mkdir()
+    assert train_sft.main(["--config", str(runner_config())]) == 1
+    assert "choose a new out_dir" in capsys.readouterr().err
+
+
+def test_failed_run_keeps_its_best_epoch_but_is_marked_failed(runner_config, monkeypatch):
+    cfg, raw = load_config(runner_config(max_updates=0))
+    original = runner.evaluate
+    states = []
+
+    def fail_in_epoch_2(*args, where):
+        if where != "before training":
+            states.append(json.loads((cfg.out_dir / "status.json").read_text())["state"])
+        if where == "epoch 2":
+            raise FloatingPointError("bad loss")
+        return original(*args, where=where)
+
+    monkeypatch.setattr(runner, "evaluate", fail_in_epoch_2)
+    with pytest.raises(FloatingPointError, match="bad loss"):
+        runner.run(cfg, raw)
+    assert states == ["running", "running"]
+    # best.json alone looks like a finished run. Only the status tells them apart.
+    assert json.loads((cfg.out_dir / "best.json").read_text())["epoch"] == 1
+    status = json.loads((cfg.out_dir / "status.json").read_text())
+    assert status == {"state": "failed", "error": "FloatingPointError: bad loss"}
+
+
+def test_broken_validation_stops_the_run_before_training(runner_config, tmp_path, monkeypatch):
+    def out_of_memory(*args, where):
+        raise torch.OutOfMemoryError(where)
+
+    args = ["--config", str(runner_config())]
+    with monkeypatch.context() as patch:
+        patch.setattr(runner, "evaluate", out_of_memory)
+        patch.setattr(
+            runner, "train_one_update", lambda *a, **k: pytest.fail("must validate before training")
+        )
+        with pytest.raises(torch.OutOfMemoryError, match="before training"):
+            train_sft.main(args)
+    # No folder was claimed, so the same command works once validation does.
+    assert not (tmp_path / "tiny").exists()
+    assert train_sft.main(args) == 0
+
+
+def test_early_validation_does_not_change_training(runner_config, tmp_path, monkeypatch):
+    assert train_sft.main(["--config", str(runner_config(out_dir="with"))]) == 0
+    original = runner.evaluate
+
+    def skip_early_validation(*args, where):
+        if where == "before training":
+            return 0.5, movematch.MoveMatchResult(
+                total_moves=1, matched_moves=0, teacher_launch_moves=0, matched_teacher_launch_moves=0
+            )
+        return original(*args, where=where)
+
+    monkeypatch.setattr(runner, "evaluate", skip_early_validation)
+    assert train_sft.main(["--config", str(runner_config(out_dir="without"))]) == 0
+    for name in ("updates.csv", "best.json"):
+        assert (tmp_path / "with" / name).read_bytes() == (tmp_path / "without" / name).read_bytes()
+
+
+def test_unexpected_value_error_during_training_keeps_its_traceback(runner_config, monkeypatch):
+    def bug(*args, **kwargs):
+        raise ValueError("a bug")
+
+    monkeypatch.setattr(runner, "train_one_update", bug)
+    with pytest.raises(ValueError, match="a bug"):
+        train_sft.main(["--config", str(runner_config())])
+
+
+def test_small_answer_cap_is_refused_in_one_line(runner_config, tmp_path, capsys):
+    assert train_sft.main(["--config", str(runner_config(answer_cap=1))]) == 1
+    assert "train_sft: answer_cap is 1" in capsys.readouterr().err
+    assert not (tmp_path / "tiny").exists()
+
+
+def test_failed_update_reports_both_ways_of_counting(runner_config, monkeypatch, capsys):
+    def fail(*args, where):
+        raise FloatingPointError(where)
+
+    monkeypatch.setattr(runner, "train_one_update", fail)
+    assert train_sft.main(["--config", str(runner_config())]) == 1
+    assert "epoch 1, update 0 (number 1 of 3)" in capsys.readouterr().err
+
+
+def test_describe_git_separates_edits_from_untracked_files(tmp_path, monkeypatch):
+    def git(*args):
+        settings = ("-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false")
+        subprocess.run(["git", *settings, *args], cwd=tmp_path, check=True, capture_output=True)
+
+    source = tmp_path / "python" / "orrery"
+    source.mkdir(parents=True)
+    tracked = source / "tracked.py"
+    tracked.write_text("x = 1\n")
+    git("init")
+    git("add", ".")
+    git("commit", "-m", "start")
+    monkeypatch.setattr(runner, "REPOSITORY_ROOT", tmp_path)
+
+    # A note can't change training, so the code still matches the commit.
+    (tmp_path / "notes.md").write_text("a note\n")
+    state = runner.describe_git()
+    assert len(state["commit"]) == 40
+    assert state["uncommitted_changes"] is False
+    assert state["untracked_source_files"] == []
+
+    # A new module can change training, so it is listed by name.
+    (source / "new_loss.py").write_text("y = 2\n")
+    state = runner.describe_git()
+    assert state["uncommitted_changes"] is False
+    assert state["untracked_source_files"] == ["python/orrery/new_loss.py"]
+
+    tracked.write_text("x = 3\n")
+    assert runner.describe_git()["uncommitted_changes"] is True
+
+
+def test_run_result_writer_closes_files_if_opening_a_later_file_fails(tmp_path, monkeypatch):
+    opened = []
+    original = Path.open
+
+    def open_file(path, *args, **kwargs):
+        if path.name == "epochs.csv":
+            raise OSError("cannot open epochs")
+        file = original(path, *args, **kwargs)
+        opened.append(file)
+        return file
+
+    monkeypatch.setattr(Path, "open", open_file)
+    with pytest.raises(OSError, match="cannot open epochs"), RunResultWriter(tmp_path / "tiny", timers=False):
+        pytest.fail("a partial set of files cannot start a run")
+    assert len(opened) == 2
+    assert all(file.closed for file in opened)

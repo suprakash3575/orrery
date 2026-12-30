@@ -100,6 +100,16 @@ def example(length: int) -> Example:
     )
 
 
+def test_checked_split_records_exact_report_bytes(tmp_path):
+    path = write_passing_split(tmp_path)
+    original = path.read_bytes()
+    split = read_checked_split(path, expected="train")
+    # A trailing newline changes the file even though the parsed JSON is identical.
+    path.write_bytes(original + b"\n")
+    assert split.report_sha256 == hashlib.sha256(original).hexdigest()
+    assert read_checked_split(path, expected="train").report_sha256 != split.report_sha256
+
+
 def test_mask_covers_answer_and_end_token(tmp_path, stub_tokenizer):
     # Through the whole path a split takes: read the checked split, build its
     # sequences, batch them.
@@ -247,6 +257,15 @@ def replace_run(report_path: Path) -> None:
     write_checked_run(report_path.parent / "run", "validation", "3>7 11")
 
 
+def cut_split_report_short(report_path: Path) -> None:
+    # As if the disk filled up while the report was being copied.
+    report_path.write_text('{"passed": tr')
+
+
+def cut_check_report_short(report_path: Path) -> None:
+    (report_path.parent / "run" / "check-report.json").write_text('{"passed": tr')
+
+
 @pytest.mark.parametrize(
     ("break_split", "message"),
     [
@@ -256,6 +275,12 @@ def replace_run(report_path: Path) -> None:
         pytest.param(mark_split_validation, "is the validation split, not train", id="wrong-split"),
         pytest.param(replace_run, "is not the one split-report.json recorded", id="run-replaced"),
         pytest.param(change_prompt_version, "prompt_version is 'prompt-v0'", id="prompt-changed"),
+        pytest.param(
+            cut_split_report_short, "split-report.json is not valid JSON", id="split-report-damaged"
+        ),
+        pytest.param(
+            cut_check_report_short, "check-report.json is not valid JSON", id="check-report-damaged"
+        ),
     ],
 )
 def test_refuses_failed_or_changed_split(tmp_path, break_split: Callable[[Path], None], message: str):

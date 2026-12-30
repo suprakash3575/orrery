@@ -494,6 +494,24 @@ def test_unfinished_rerun_replaces_a_passing_report(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
+@pytest.mark.parametrize("split", ["train", "validation"])
+def test_make_uses_same_dataset_for_inputs_and_report(tmp_path: Path, split: str) -> None:
+    dataset = tmp_path / "teacher-v2"
+    run = dataset / split / "v2"
+    run.mkdir(parents=True)
+
+    # A dry run expands the paths without loading the tokenizer or changing reports.
+    result = subprocess.run(
+        ["make", "-n", "sft-check", f"SPLIT={split}", f"SFT_DATASET={dataset}"],
+        cwd=REPOSITORY_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert f"--out {dataset / 'reports' / split} {run}" in result.stdout
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
 def test_make_rerun_with_no_runs_leaves_no_passing_report(tmp_path: Path) -> None:
     """A make sft-check rerun whose RUNS matches nothing replaces a PASSED report.
 

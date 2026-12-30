@@ -87,6 +87,44 @@ func TestGeneratorV1GoldenMaps(t *testing.T) {
 	}
 }
 
+// TestSeedsRoundTheSameOnEveryChip compares 100 seeds with values recorded
+// where every product is rounded before it is added or subtracted. Some chips,
+// such as Apple's, can do both steps with one rounding, which changes the last
+// digit of some results. The generators prevent that with float64 conversions.
+//
+// Only a chip that combines the steps can fail this test when a conversion is
+// missing, so a pass on an Intel-type CI machine does not prove one is there.
+// V2 positions are left out because math.Cos and math.Sin can still differ.
+func TestSeedsRoundTheSameOnEveryChip(t *testing.T) {
+	const seeds = 100
+	const wantMaps = "0b5d984858059033f87cce11cdfd640505e5370e5ebbf35f08089ea1fb0cca56"
+	const wantOrbitRates = "b6130eddfc0edcc01ba405d78df3faa0d90f9836b7d777c4aaa5b1b5c04658ed"
+
+	maps, orbitRates := sha256.New(), sha256.New()
+	for seed := range int64(seeds) {
+		v1, err := GeneratorV1{}.New(seed)
+		if err != nil {
+			t.Fatalf("generator-v1 seed %d: %v", seed, err)
+		}
+		for _, planet := range v1.Planets {
+			// %x writes a float exactly, so even a last-digit change shows.
+			fmt.Fprintf(maps, "%x %x\n", planet.Position.X, planet.Position.Y)
+		}
+
+		v2, err := GeneratorV2{}.New(seed)
+		if err != nil {
+			t.Fatalf("generator-v2 seed %d: %v", seed, err)
+		}
+		fmt.Fprintf(orbitRates, "%x\n", v2.OrbitRate)
+	}
+	if got := fmt.Sprintf("%x", maps.Sum(nil)); got != wantMaps {
+		t.Errorf("generator-v1 positions hash = %s, want %s", got, wantMaps)
+	}
+	if got := fmt.Sprintf("%x", orbitRates.Sum(nil)); got != wantOrbitRates {
+		t.Errorf("generator-v2 orbit rates hash = %s, want %s", got, wantOrbitRates)
+	}
+}
+
 // goldenMapProjection copies only the planet details that generator-v1
 // promises to reproduce for a given seed. This keeps the saved map hashes from
 // changing when game.Planet gains or rearranges unrelated fields. A change to

@@ -13,7 +13,7 @@ SCRIPT = PYTHON_DIR / "tests" / "data" / "sft_check_scratch" / "make_sft_split.p
 
 
 def test_make_sft_split_refuses_a_directory_with_files(tmp_path):
-    # A destination that already holds data, as runs/o2 would.
+    # A destination that already holds data, as runs/datasets/teacher-v1 would.
     kept = tmp_path / "train" / "v2" / "examples.jsonl"
     kept.parent.mkdir(parents=True)
     kept.write_text("real data\n")

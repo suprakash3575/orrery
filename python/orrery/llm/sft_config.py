@@ -85,7 +85,8 @@ class RunConfig:
     # For short tests, stop after this many updates. Set to 0 for a full run.
     max_updates: int = field(metadata={"min": 0})
 
-    # For short tests, validate only the first N examples. Set to 0 to use all examples.
+    # For short tests, validate only this many examples, evenly spaced through
+    # the validation split. Set to 0 to use all examples.
     validation_limit: int = field(metadata={"min": 0})
 
 

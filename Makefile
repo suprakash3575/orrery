@@ -31,13 +31,12 @@ EXP_ONLY ?=
 EXP_SMOKE_OUT ?= runs/stage1-smoke-$(shell date +%Y%m%d-%H%M%S)
 EXP_SMOKE_GPU_OUT ?= runs/stage1-smoke-gpu-$(shell date +%Y%m%d-%H%M%S)
 BOT_ARGS ?=
-# The O2 dataset check (sft-check). SPLIT is train or validation, and RUNS the
-# split's run directories as a pattern, such as "runs/o2/train/*". SFT_OUT is
-# where the split report goes: outside the run directories, so the next
-# check's RUNS pattern can't pick the report up as one more run.
+# Keep the reports beside the two splits so a new dataset version has its
+# own reports. RUNS and SFT_OUT can still override the two paths separately.
+SFT_DATASET ?= runs/datasets/teacher-v1
 SPLIT ?=
-RUNS ?=
-SFT_OUT ?= runs/o2/reports/$(SPLIT)
+RUNS ?= $(SFT_DATASET)/$(SPLIT)/*
+SFT_OUT ?= $(SFT_DATASET)/reports/$(SPLIT)
 # SFT_RUN_DIRS is RUNS expanded into absolute paths, sorted so the runs are
 # always checked in the same order. Absolute, because the recipe runs the
 # checks from inside python/.
@@ -47,7 +46,7 @@ SFT_RUN_DIRS = $(sort $(abspath $(wildcard $(RUNS))))
 # e.g. RUFF_PATHS="orrery/llm/models.py tests/test_models.py".
 RUFF_PATHS ?=
 
-.PHONY: help sim arena arena-help arena-linux env smoke train train-4p random-baseline diagnose control-center exp-preflight exp-smoke exp-smoke-gpu exp-run exp-status exp-analyze botcheck sft-check python-test python-lint python-lint-check format-check build vet test race check
+.PHONY: help sim arena arena-help arena-linux env smoke train train-4p random-baseline diagnose control-center exp-preflight exp-smoke exp-smoke-gpu exp-run exp-status exp-analyze botcheck sft-check sft-train python-test python-lint python-lint-check format-check build vet test race check
 
 help:
 	@printf '%s\n' \
@@ -74,8 +73,9 @@ help:
 		'  exp-analyze   Write analysis.md and analysis.json into a session (EXP_OUT=folder)' \
 		'  botcheck      Run opponentcheck by hand with any flags (BOT_ARGS="...")' \
 		'' \
-		'Check the SFT dataset:' \
-		'  sft-check     Check an O2 dataset split: each run, then all together (SPLIT=train RUNS="runs/o2/train/*")' \
+		'Supervised fine-tuning:' \
+		'  sft-check     Check SPLIT=train or SPLIT=validation (SFT_DATASET=runs/datasets/teacher-v1)' \
+		'  sft-train     Train on checked teacher moves (CONFIG=configs/sft/tiny.toml)' \
 		'' \
 		'Package Orrery:' \
 		'  arena-linux   Build a static linux/amd64 arena binary into .build/linux-amd64/' \
@@ -172,7 +172,7 @@ exp-analyze:
 botcheck:
 	$(GO) run ./cmd/opponentcheck $(BOT_ARGS)
 
-# sft-check checks one O2 dataset split in two stages:
+# sft-check checks one teacher dataset split in two stages:
 # 1. check_sft_dataset on each run directory alone. It counts tokens with the
 #    pinned tokenizer, so it needs the llm group; the first run downloads the
 #    tokenizer. It writes check-report.json into each run.
@@ -184,12 +184,12 @@ botcheck:
 # RUNS matched any run, and before stage 1. So a rerun that stops at either of
 # those never leaves an earlier PASSED report behind; stage 2 replaces the
 # mark. Example:
-#   make sft-check SPLIT=train RUNS="runs/o2/train/*"
-# checks runs/o2/train/random, runs/o2/train/random-random-v2, ... one by
-# one, then writes runs/o2/reports/train/split-report.json and .md.
+#   make sft-check SPLIT=train
+# checks each run under $(SFT_DATASET)/train and writes the combined
+# split-report.json and .md under $(SFT_DATASET)/reports/train.
 sft-check:
 	@test -n "$(SPLIT)" || { printf '%s\n' 'sft-check needs SPLIT=train or SPLIT=validation' >&2; exit 2; }
-	@test -n "$(RUNS)" || { printf '%s\n' 'sft-check needs RUNS="<run directories>", such as RUNS="runs/o2/train/*"' >&2; exit 2; }
+	@test -n "$(RUNS)" || { printf '%s\n' 'sft-check needs a nonempty RUNS pattern' >&2; exit 2; }
 	@cd python && $(UV) run python -m scripts.check_sft_split --split $(SPLIT) --out $(abspath $(SFT_OUT)) --mark-incomplete
 	@test -n "$(SFT_RUN_DIRS)" || { printf '%s\n' 'sft-check: RUNS="$(RUNS)" matched no run directories' >&2; exit 2; }
 	@for run in $(SFT_RUN_DIRS); do \
@@ -199,6 +199,12 @@ sft-check:
 	done
 	@printf '== split check: %s\n' '$(SPLIT)'
 	cd python && $(UV) run python -m scripts.check_sft_split --split $(SPLIT) --out $(abspath $(SFT_OUT)) $(SFT_RUN_DIRS)
+
+sft-train:
+	@test -n "$$CONFIG" || { printf '%s\n' 'sft-train needs CONFIG=<a run config>, such as CONFIG=configs/sft/tiny.toml' >&2; exit 2; }
+	@printf 'Starting SFT with %s\n' "$$CONFIG" >&2
+	@config="$$CONFIG"; case "$$config" in /*) ;; *) config="$$PWD/$$config" ;; esac; \
+		cd python && $(UV) run --group llm python -m scripts.train_sft --config "$$config"
 
 # python-test includes the llm group: the SFT tests build a tiny Qwen3 model,
 # which needs transformers. No test downloads a model or a tokenizer.
