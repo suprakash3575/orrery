@@ -86,19 +86,40 @@ def count_matches(examples: list[Example], answers: list[Answer]) -> MoveMatch:
     )
 
 
-def move_match(
+def evaluate_move_match(
     model: Any, tokenizer: Any, examples: list[Example], cap: int, boards_per_call: int
 ) -> MoveMatch:
-    """Show the model only the boards. Keep the teacher's moves for scoring."""
+    """Measure how often the model writes the teacher's exact move from the board alone.
+
+    During validation, generate_moves() sees up to boards_per_call boards
+    at a time. Only count_matches() sees the teacher's moves. A match
+    requires the same text, including spaces, and an end token within
+    the cap. Scoring leaves the model's weights unchanged.
+
+    With boards_per_call=2, the model sees A and B together, then C and D.
+    Suppose it finishes all four answers within the cap.
+
+        Board   Teacher   Model    Match
+        A       hold      hold     yes
+        B       2>5 4     2>5 4    yes
+        C       hold      hold     yes
+        D       3>7 10    hold     no
+
+    The returned MoveMatch gives an overall_match_rate of 3/4 (75%).
+    The teacher launched on B and D. The model copied only B, so its
+    launch_match_rate is 1/2 (50%). This score makes missed launches
+    easier to spot when most moves are holds. If the teacher never
+    launched, launch_match_rate is None.
+    """
 
     if boards_per_call < 1:
         raise ValueError("boards_per_call must be positive")
-    # Smaller groups use less memory. With five boards and two per call,
-    # we send [A, B], [C, D], then [E]. Appending in that order keeps
-    # each answer lined up with its teacher move when we score all five.
+    # A generation batch holds the examples for one call to generate_moves().
+    # Fewer boards per call use less memory. With two boards per call, we
+    # send [A, B], [C, D], then [E] so answers stay in teacher move order.
     answers: list[Answer] = []
     for start in range(0, len(examples), boards_per_call):
-        group = examples[start : start + boards_per_call]
-        answers += generate_moves(model, tokenizer, [e.board for e in group], cap)
+        validation_batch = examples[start : start + boards_per_call]
+        answers += generate_moves(model, tokenizer, [e.board for e in validation_batch], cap)
 
     return count_matches(examples, answers)

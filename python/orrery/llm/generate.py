@@ -32,7 +32,10 @@ def fits(prompt_tokens: int, cap: int) -> bool:
 
 
 def generate_moves(model: Any, tokenizer: Any, boards: list[str], cap: int) -> list[Answer]:
-    """Return answers in board order. The caller puts the model in evaluation mode with model.eval().
+    """Generate one answer per board and return the answers in the same order as the boards.
+
+    Call model.eval() before generate_moves() to turn off training-only
+    behaviour such as dropout, which randomly switches off parts of the model.
 
     Each board gets up to cap predictions, including the end token.
     With the example above, a cap of 1 gives [7] and a cap of 2 gives
@@ -40,12 +43,15 @@ def generate_moves(model: Any, tokenizer: Any, boards: list[str], cap: int) -> l
     """
     if cap < 1:
         raise ValueError("cap must be positive")
+
     if not boards:
         return []
+
     # EOS means "end of sequence". We need its ID to recognize a finished move.
     eos = tokenizer.eos_token_id
     if eos is None:
         raise ValueError("tokenizer has no end token")
+
     # Padding fills empty spaces beside shorter boards. We can reuse the end
     # token here because only a newly predicted token can finish a move.
     pad = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else eos
@@ -90,17 +96,22 @@ def generate_moves(model: Any, tokenizer: Any, boards: list[str], cap: int) -> l
     # extra information it would need to adjust the model's weights.
     with torch.inference_mode():
         for _ in range(cap):
+            # The model gets the weights from its training phase, since the same model is used for both training and validation.
+            # The weights are stored in memory.
             out = model(
                 input_ids=next_input,
                 attention_mask=attention_mask,
                 position_ids=position_ids,
+                # On the first call, cache is None and the model reads the
+                # whole prompt. Later calls reuse the attention keys and
+                # values (KV) computed for earlier tokens, so the model
+                # only needs the newest token as input.
                 cache=cache,
                 use_cache=True,
                 # We only need scores for what comes next. Computing scores
                 # at every earlier position can cost gigabytes on a long board.
                 logits_to_keep=1,
             )
-            # The key-value (KV) cache saves work from tokens already read.
             # After choosing "hold", we can send just ID 7 on the next call.
             cache = out.cache
 

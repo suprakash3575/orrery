@@ -617,12 +617,12 @@ def test_launch_match_rate_is_none_without_launch_turns():
     assert m.launch_match_rate is None
 
 
-def test_move_match_rejects_zero_boards_per_call():
+def test_evaluate_move_match_rejects_zero_boards_per_call():
     with pytest.raises(ValueError, match="boards_per_call must be positive"):
-        movematch.move_match(None, None, [make_example("a", "hold")], cap=8, boards_per_call=0)
+        movematch.evaluate_move_match(None, None, [make_example("a", "hold")], cap=8, boards_per_call=0)
 
 
-def test_move_match_keeps_file_order_and_counts_teacher_launches(monkeypatch):
+def test_evaluate_move_match_keeps_file_order_and_counts_teacher_launches(monkeypatch):
     groups = []
 
     def generate(model, tokenizer, boards, cap):
@@ -632,7 +632,7 @@ def test_move_match_keeps_file_order_and_counts_teacher_launches(monkeypatch):
 
     monkeypatch.setattr(movematch, "generate_moves", generate)
     examples = [make_example("z", "hold"), make_example("bb", "2>5 4"), make_example("a", "hold")]
-    result = movematch.move_match(None, None, examples, cap=8, boards_per_call=2)
+    result = movematch.evaluate_move_match(None, None, examples, cap=8, boards_per_call=2)
     assert groups == [["z", "bb"], ["a"]]
     assert result.overall_match_rate == 2 / 3
     assert result.launch_match_rate == 0.0
