@@ -1,4 +1,4 @@
-"""Tests for the SFT training loop's pieces (orrery/llm/sft.py, and loading in models.py)."""
+"""Tests for model loading, training and validation during supervised fine-tuning."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import pytest
 import torch
 
 from orrery.env_client import REPOSITORY_ROOT
-from orrery.llm import models, movematch, sft
+from orrery.llm import models, movematch, train, validation
 from orrery.llm.adamw import (
     clip_gradients,
     count_updates,
@@ -214,12 +214,17 @@ class AsciiTokenizer:
     _ids: ClassVar[dict[str, int]] = {chr(code): code - 32 for code in range(32, 127)}
     _ids["\n"] = len(_ids)
     eos_token_id = len(_ids)
+    pad_token_id = 0
 
     def __len__(self) -> int:
         return len(self._ids) + 1
 
     def encode(self, text: str, add_special_tokens: bool = True) -> list[int]:
         return [self._ids[character] for character in text]
+
+    def decode(self, ids, *, skip_special_tokens, clean_up_tokenization_spaces):
+        characters = list(self._ids)
+        return "".join(characters[i] for i in ids)
 
 
 @pytest.fixture
@@ -373,7 +378,7 @@ def test_accumulated_gradients_match_one_batch(tiny, cfg):
     def gradients(groups):
         tiny.zero_grad(set_to_none=True)
         batches = [make_batch(group, pad_id=0) for group in groups]
-        loss = sft.accumulate_gradients(tiny, batches, cfg, Timers("cpu", enabled=False))
+        loss = train.accumulate_gradients(tiny, batches, cfg, Timers("cpu", enabled=False))
         # Clearing gradients in place must not overwrite the first result.
         return loss, [p.grad.clone() for p in tiny.parameters()]
 
@@ -390,7 +395,9 @@ def test_loss_falls_on_two_examples(tiny, cfg):
     steps = 40
     scheduler = make_scheduler(optimizer, cfg, total=steps)
     results = [
-        sft.train_update(tiny, optimizer, scheduler, update, 0, cfg, Timers("cpu", enabled=False), "test")
+        train.train_one_update(
+            tiny, optimizer, scheduler, update, 0, cfg, Timers("cpu", enabled=False), "test"
+        )
         for _ in range(steps)
     ]
     first = results[0]
@@ -407,7 +414,7 @@ def test_optimizer_weights_stay_fp32(tiny, cfg):
     cfg = replace(cfg, precision="bf16")
     optimizer = make_optimizer(tiny, cfg)
     scheduler = make_scheduler(optimizer, cfg, total=3)
-    sft.train_update(
+    train.train_one_update(
         tiny, optimizer, scheduler, [make_example("ab", "c")], 0, cfg, Timers("cpu", enabled=False), "test"
     )
     assert all(p.dtype == torch.float32 for p in tiny.parameters())
@@ -422,7 +429,7 @@ def test_invalid_values_stop_before_the_step(tiny, cfg, monkeypatch, bad, limit)
     scheduler = make_scheduler(optimizer, cfg, total=3)
 
     def step():
-        sft.train_update(
+        train.train_one_update(
             tiny,
             optimizer,
             scheduler,
@@ -443,7 +450,7 @@ def test_invalid_values_stop_before_the_step(tiny, cfg, monkeypatch, bad, limit)
             loss, count = summed_answer_loss(logits, targets)
             return loss + float("inf"), count
 
-        monkeypatch.setattr(sft, "summed_answer_loss", invalid_loss)
+        monkeypatch.setattr(train, "summed_answer_loss", invalid_loss)
     with pytest.raises(FloatingPointError, match="test: loss .*gradient norm"):
         step()
     assert all(p.grad is None for p in tiny.parameters())
@@ -468,7 +475,7 @@ def test_missing_gradients_are_distinct_from_zero_gradients(tiny):
 def test_clipping_uses_the_whole_update_and_reports_original_norm(tiny, cfg, limit):
     update = [make_example("ab", "c"), make_example("abcd", "ef")]
     # Get the unmodified gradients from a single batch for comparison.
-    sft.accumulate_gradients(tiny, [make_batch(update, pad_id=0)], cfg, Timers("cpu", enabled=False))
+    train.accumulate_gradients(tiny, [make_batch(update, pad_id=0)], cfg, Timers("cpu", enabled=False))
     original = total_grad_norm(tiny)
     assert 1 < original < 1000
     scale = 1 / original if limit == 1 else 1
@@ -485,7 +492,7 @@ def test_clipping_uses_the_whole_update_and_reports_original_norm(tiny, cfg, lim
         observed.extend(p.grad.clone() for p in tiny.parameters())
 
     optimizer.register_step_pre_hook(capture_gradients)
-    result = sft.train_update(
+    result = train.train_one_update(
         tiny, optimizer, scheduler, update, 0, cfg, Timers("cpu", enabled=False), "test"
     )
     assert result.grad_norm == pytest.approx(original, rel=1e-5)
@@ -497,7 +504,7 @@ def test_optimizer_time_includes_gradient_measurement(tiny, cfg, monkeypatch, li
     # Only the gradient operation advances this clock. Its two seconds
     # should appear in the optimizer phase even when clipping is disabled.
     now = 0.0
-    measure = getattr(sft, operation)
+    measure = getattr(train, operation)
 
     def timed_measure(*args):
         nonlocal now
@@ -505,11 +512,11 @@ def test_optimizer_time_includes_gradient_measurement(tiny, cfg, monkeypatch, li
         return measure(*args)
 
     monkeypatch.setattr("orrery.llm.timers.perf_counter", lambda: now)
-    monkeypatch.setattr(sft, operation, timed_measure)
+    monkeypatch.setattr(train, operation, timed_measure)
     cfg = replace(cfg, max_grad_norm=limit)
     optimizer = make_optimizer(tiny, cfg)
     scheduler = make_scheduler(optimizer, cfg, total=2)
-    result = sft.train_update(
+    result = train.train_one_update(
         tiny, optimizer, scheduler, [make_example("ab", "c")], 0, cfg, Timers("cpu", enabled=True), "test"
     )
     assert result.seconds["optimizer"] == 2.0
@@ -524,7 +531,7 @@ def test_update_times_all_phases_and_resets(tiny, cfg, monkeypatch):
     scheduler = make_scheduler(optimizer, cfg, total=2)
     update = [make_example("ab", "c")]
     for _ in range(2):
-        result = sft.train_update(tiny, optimizer, scheduler, update, 0, cfg, timer, "test")
+        result = train.train_one_update(tiny, optimizer, scheduler, update, 0, cfg, timer, "test")
         assert result.seconds == dict.fromkeys(Timers.PHASES, 1.0)
     with timer.phase("forward"):
         pass
@@ -636,3 +643,115 @@ def test_evaluate_move_match_keeps_file_order_and_counts_teacher_launches(monkey
     assert groups == [["z", "bb"], ["a"]]
     assert result.overall_match_rate == 2 / 3
     assert result.launch_match_rate == 0.0
+
+
+# 2.9 Validation
+
+
+def test_validation_weights_each_answer_token_equally(tiny, cfg, monkeypatch):
+    examples = [make_example("a", "hold"), make_example("abc", "2>5 4")]
+    batches = [make_batch([example], pad_id=0) for example in examples]
+    penalties = iter([10.0, 6.0])
+
+    def loss(logits, targets):
+        assert not tiny.training
+        assert torch.is_inference_mode_enabled()
+        return torch.tensor(next(penalties)), targets.numel()
+
+    monkeypatch.setattr(validation, "summed_answer_loss", loss)
+    tiny.eval()
+    loss_value, matches = validation.evaluate(
+        tiny, AsciiTokenizer(), batches, examples, replace(cfg, answer_cap=1)
+    )
+    assert loss_value == pytest.approx(16 / 11)  # 5 hold tokens and 6 launch tokens, including both ends.
+    assert matches == movematch.MoveMatchResult(0, 2, 0, 1)
+    assert not tiny.training
+
+
+def test_training_still_updates_after_validation(tiny, cfg):
+    examples = [make_example("a", "hold")]
+    batches = [make_batch(examples, pad_id=0)]
+    before = tiny.lm_head.weight.detach().clone()
+    loss, _ = validation.evaluate(tiny, AsciiTokenizer(), batches, examples, replace(cfg, answer_cap=2))
+    assert loss > 0
+    assert tiny.training
+    assert torch.equal(before, tiny.lm_head.weight)
+    assert all(p.grad is None for p in tiny.parameters())
+
+    optimizer = make_optimizer(tiny, cfg)
+    scheduler = make_scheduler(optimizer, cfg, total=3)
+    train.train_one_update(tiny, optimizer, scheduler, examples, 0, cfg, Timers("cpu", enabled=False), "test")
+    assert not torch.equal(before, tiny.lm_head.weight)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_validation_refuses_non_finite_loss(tiny, cfg, monkeypatch, bad):
+    examples = [make_example("a", "hold")]
+    batches = [make_batch(examples, pad_id=0)]
+    monkeypatch.setattr(validation, "summed_answer_loss", lambda logits, targets: (torch.tensor(bad), 1))
+    with pytest.raises(FloatingPointError, match="validation loss"):
+        validation.evaluate(tiny, None, batches, examples, cfg)
+    assert tiny.training
+
+
+def test_validation_rejects_empty_batches(tiny, cfg):
+    with pytest.raises(ValueError, match="at least one batch"):
+        validation.evaluate(tiny, None, [], [], cfg)
+    assert tiny.training
+
+
+def epoch_result(epoch=1, hits=15, loss=0.6, total=20):
+    return validation.EpochResult(
+        epoch=epoch,
+        validation_loss=loss,
+        move_match_results=movematch.MoveMatchResult(hits, total, 0, 0),
+        train_seconds=3.0,
+        real_tokens=600,
+    )
+
+
+def test_best_epoch_breaks_ties_by_loss_then_epoch():
+    results = [
+        epoch_result(1, 15, 0.8),
+        epoch_result(2, 15, 0.6),
+        epoch_result(3, 14, 0.4),
+        epoch_result(4, 15, 0.6),
+    ]
+    assert validation.best_epoch(results[::-1]) is results[1]
+
+
+def test_best_epoch_compares_rates_even_when_totals_differ():
+    # 8 out of 10 beats 15 out of 20, even with a higher loss.
+    winner = epoch_result(2, 8, 0.9, total=10)
+    assert validation.best_epoch([epoch_result(), winner]) is winner
+
+
+def test_best_epoch_accepts_one_result_with_zero_matches():
+    only = epoch_result(hits=0)
+    assert validation.best_epoch([only]) is only
+
+
+def test_best_epoch_rejects_empty_results():
+    with pytest.raises(ValueError, match="at least one result"):
+        validation.best_epoch([])
+
+
+@pytest.mark.parametrize(
+    ("invalid", "message"),
+    [
+        (epoch_result(epoch=0), "start at 1"),
+        (epoch_result(total=0, hits=0), "at least one validation move"),
+        (epoch_result(hits=-1), "exact matches"),
+        (epoch_result(hits=21), "exact matches"),
+        (epoch_result(loss=-0.1), "negative validation loss"),
+    ],
+)
+def test_best_epoch_rejects_invalid_result(invalid, message):
+    with pytest.raises(ValueError, match=message):
+        validation.best_epoch([invalid])
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_best_epoch_rejects_non_finite_loss_even_when_match_rates_differ(bad):
+    with pytest.raises(FloatingPointError, match="epoch 2 validation loss"):
+        validation.best_epoch([epoch_result(), epoch_result(2, 20, bad)])
