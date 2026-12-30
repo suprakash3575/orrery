@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import csv
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from dataclasses import asdict
 from pathlib import Path
+from types import TracebackType
 from typing import TYPE_CHECKING, Self, TextIO
 
 from orrery.jsonio import write_json_atomic
@@ -28,6 +29,9 @@ class RunResultWriter:
         # Creating the directory claims it in one step. Two runs starting
         # together cannot both get permission to write the same results.
         self.out_dir.mkdir(parents=True, exist_ok=False)
+        # best.json appears after the first epoch, so it can't show that the
+        # run finished. If the process is killed, this stays "running".
+        self._write_status("running")
 
         # If opening the third file fails, the stack closes the first two.
         # After all three open, keep them until the run finishes or fails.
@@ -64,8 +68,24 @@ class RunResultWriter:
             self._files = files.pop_all()
         return self
 
-    def __exit__(self, *exc_info: object) -> None:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        # Close the CSV files first, so "completed" means every row is saved.
         self._files.close()
+        if exc_type is None:
+            self._write_status("completed")
+            return
+        # A full disk can stop this write too. Let the original error through
+        # instead. The status then stays "running", which still means unfinished.
+        with suppress(OSError):
+            self._write_status("failed", error=f"{exc_type.__name__}: {exc}")
+
+    def _write_status(self, state: str, error: str | None = None) -> None:
+        write_json_atomic(self.out_dir / "status.json", {"state": state, "error": error})
 
     def _open(self, files: ExitStack, name: str, columns: tuple[str, ...]) -> TextIO:
         output = files.enter_context((self.out_dir / name).open("x", encoding="utf-8", newline=""))

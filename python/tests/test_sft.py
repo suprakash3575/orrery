@@ -1038,7 +1038,15 @@ def test_runner_records_a_partial_final_epoch_and_protects_results(runner_config
     assert "Generated validation moves for 1/1 boards" in caplog.messages
     output = tmp_path / "tiny"
     files = {p.name: p.read_bytes() for p in output.iterdir()}
-    assert set(files) == {"updates.csv", "timings.csv", "epochs.csv", "manifest.json", "best.json"}
+    assert set(files) == {
+        "updates.csv",
+        "timings.csv",
+        "epochs.csv",
+        "manifest.json",
+        "best.json",
+        "status.json",
+    }
+    assert json.loads(files["status.json"]) == {"state": "completed", "error": None}
 
     updates = read_rows(output / "updates.csv")
     assert [(row["epoch"], row["update"]) for row in updates] == [("1", "0"), ("1", "1"), ("2", "2")]
@@ -1061,6 +1069,7 @@ def test_runner_records_a_partial_final_epoch_and_protects_results(runner_config
     manifest = json.loads(files["manifest.json"])
     assert manifest["config_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
     assert manifest["device"] == {"backend": "cpu", "name": "test CPU"}
+    assert manifest["planned_updates"] == len(updates)
     for split in ("train", "validation"):
         report = (tmp_path / split / "split-report.json").read_bytes()
         examples = (tmp_path / split / "examples.jsonl").read_bytes()
@@ -1086,6 +1095,7 @@ def test_runner_finishes_without_git_metadata(runner_config, monkeypatch, tmp_pa
     manifest = json.loads((cfg.out_dir / "manifest.json").read_text())
     assert manifest["commit"] is None
     assert manifest["uncommitted_changes"] is None
+    assert manifest["untracked_source_files"] is None
     assert manifest["config_sha256"] == hashlib.sha256(raw).hexdigest()
     assert best.epoch == 1
 
@@ -1141,6 +1151,85 @@ def test_runner_rejects_warmup_before_loading_weights(runner_config, monkeypatch
     monkeypatch.setattr(runner, "load_for_training", unexpected_load)
     assert train_sft.main(["--config", str(runner_config(warmup_updates=3))]) == 1
     assert "warmup_updates" in capsys.readouterr().err
+
+
+def test_runner_can_retry_after_fixing_settings(runner_config, tmp_path):
+    assert train_sft.main(["--config", str(runner_config(warmup_updates=3))]) == 1
+    assert not (tmp_path / "tiny").exists()
+    # The corrected settings keep the same out_dir.
+    assert train_sft.main(["--config", str(runner_config(warmup_updates=2))]) == 0
+    assert (tmp_path / "tiny" / "best.json").is_file()
+
+
+def test_runner_can_retry_after_the_model_fails_to_load(runner_config, tmp_path, monkeypatch):
+    def fail(*args):
+        raise OSError("download failed")
+
+    args = ["--config", str(runner_config())]
+    with monkeypatch.context() as patch:
+        patch.setattr(runner, "load_for_training", fail)
+        assert train_sft.main(args) == 1
+    assert not (tmp_path / "tiny").exists()
+    assert train_sft.main(args) == 0
+
+
+def test_runner_refuses_a_used_folder_before_loading(runner_config, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(runner, "load_tokenizer", lambda: pytest.fail("must refuse before loading"))
+    (tmp_path / "tiny").mkdir()
+    assert train_sft.main(["--config", str(runner_config())]) == 1
+    assert "choose a new out_dir" in capsys.readouterr().err
+
+
+def test_failed_run_keeps_its_best_epoch_but_is_marked_failed(runner_config, monkeypatch):
+    cfg, raw = load_config(runner_config(max_updates=0))
+    original = runner.evaluate
+    states = []
+
+    def fail_in_epoch_2(*args, where):
+        states.append(json.loads((cfg.out_dir / "status.json").read_text())["state"])
+        if where == "epoch 2":
+            raise FloatingPointError("bad loss")
+        return original(*args, where=where)
+
+    monkeypatch.setattr(runner, "evaluate", fail_in_epoch_2)
+    with pytest.raises(FloatingPointError, match="bad loss"):
+        runner.run(cfg, raw)
+    assert states == ["running", "running"]
+    # best.json alone looks like a finished run. Only the status tells them apart.
+    assert json.loads((cfg.out_dir / "best.json").read_text())["epoch"] == 1
+    status = json.loads((cfg.out_dir / "status.json").read_text())
+    assert status == {"state": "failed", "error": "FloatingPointError: bad loss"}
+
+
+def test_describe_git_separates_edits_from_untracked_files(tmp_path, monkeypatch):
+    def git(*args):
+        settings = ("-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false")
+        subprocess.run(["git", *settings, *args], cwd=tmp_path, check=True, capture_output=True)
+
+    source = tmp_path / "python" / "orrery"
+    source.mkdir(parents=True)
+    tracked = source / "tracked.py"
+    tracked.write_text("x = 1\n")
+    git("init")
+    git("add", ".")
+    git("commit", "-m", "start")
+    monkeypatch.setattr(runner, "REPOSITORY_ROOT", tmp_path)
+
+    # A note can't change training, so the code still matches the commit.
+    (tmp_path / "notes.md").write_text("a note\n")
+    state = runner.describe_git()
+    assert len(state["commit"]) == 40
+    assert state["uncommitted_changes"] is False
+    assert state["untracked_source_files"] == []
+
+    # A new module can change training, so it is listed by name.
+    (source / "new_loss.py").write_text("y = 2\n")
+    state = runner.describe_git()
+    assert state["uncommitted_changes"] is False
+    assert state["untracked_source_files"] == ["python/orrery/new_loss.py"]
+
+    tracked.write_text("x = 3\n")
+    assert runner.describe_git()["uncommitted_changes"] is True
 
 
 def test_run_result_writer_closes_files_if_opening_a_later_file_fails(tmp_path, monkeypatch):

@@ -311,13 +311,16 @@ validation progress. Update numbers in `updates.csv` start at zero, so
 the first row corresponds to 1 of 3 completed updates. Progress goes to
 standard error and the final best epoch summary goes to standard output.
 
-The trainer creates `runs/sft/tiny-001/` and refuses to overwrite an existing
-folder. For another run, change `out_dir` to `../../runs/sft/tiny-002`.
-Relative paths are resolved from the configuration file's directory.
+Once its checks pass and the model is loaded, the trainer creates
+`runs/sft/tiny-001/`. A run refused before that can be retried with the
+same folder. The trainer refuses to overwrite an existing folder. For
+another run, change `out_dir` to `../../runs/sft/tiny-002`. Relative paths
+are resolved from the configuration file's directory.
 
 | File | What it records |
 |---|---|
-| `manifest.json` | Settings, dataset hashes, hardware and software versions. Git fields are `null` when unavailable. |
+| `manifest.json` | Settings, dataset hashes, hardware and software versions, and the planned number of updates. Git fields are `null` when unavailable. |
+| `status.json` | `running`, `completed` or `failed`, with the error. A run that was killed stays at `running`. |
 | `updates.csv` | Loss, learning rate, gradient size and token counts for each weight update. |
 | `timings.csv` | Time spent in each part of an update. With timers off, only the header is written. |
 | `epochs.csv` | Training speed and validation scores for each pass through the data, including a partial final pass. |

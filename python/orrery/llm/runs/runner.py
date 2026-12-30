@@ -107,25 +107,40 @@ def _git_output(*args: str) -> str | None:
     return result.stdout.strip()
 
 
+def describe_git() -> dict[str, object]:
+    """Record which code ran. A value is None (JSON null) when Git can't tell us."""
+    # Notes and other untracked files don't affect training, so they must not
+    # mark the run as changed. A new module under python/orrery can affect it,
+    # so list those files by name. For example, with an untracked notes.md
+    # and an untracked python/orrery/new_loss.py:
+    #   uncommitted_changes      False
+    #   untracked_source_files   ["python/orrery/new_loss.py"]
+    status = _git_output("status", "--porcelain", "--untracked-files=no")
+    untracked = _git_output("ls-files", "--others", "--exclude-standard", "--", "python/orrery")
+    return {
+        "commit": _git_output("rev-parse", "HEAD"),
+        # An empty status means clean. A missing status means unknown.
+        "uncommitted_changes": bool(status) if status is not None else None,
+        "untracked_source_files": untracked.splitlines() if untracked is not None else None,
+    }
+
+
 def build_manifest(
     cfg: RunConfig,
     config_bytes: bytes,
     train_split: CheckedSplit,
     val_split: CheckedSplit,
     startup_seconds: dict[str, float],
+    planned_updates: int,
 ) -> dict[str, object]:
     """Record the exact inputs and software used to start this run."""
     import transformers
 
-    commit = _git_output("rev-parse", "HEAD")
-    status = _git_output("status", "--porcelain")
     pin = resolve_training_model(cfg.model)
     splits = (train_split, val_split)
 
     return {
-        "commit": commit,
-        # An empty status means clean. A missing status means unknown (JSON null).
-        "uncommitted_changes": bool(status) if status is not None else None,
+        **describe_git(),
         "config": config_bytes.decode("utf-8"),
         "config_sha256": hashlib.sha256(config_bytes).hexdigest(),
         "split_reports": {split.split: split.report_sha256 for split in splits},
@@ -150,58 +165,71 @@ def build_manifest(
         "seed": cfg.seed,
         "deterministic": torch.are_deterministic_algorithms_enabled(),
         "startup_seconds": startup_seconds,
+        # updates.csv has this many rows once training finishes.
+        "planned_updates": planned_updates,
     }
 
 
 def run(cfg: RunConfig, config_bytes: bytes) -> EpochResult:
     """Run one configuration. Keep the records of completed work even on failure."""
-    # Reports can still point to an old checkout. Check both before claiming
-    # the output folder so a corrected report can be retried with the same config.
+    # Refuse a used folder now, before spending time on loading.
+    if cfg.out_dir.exists():
+        raise FileExistsError(f"{cfg.out_dir} already exists; choose a new out_dir")
+
+    # Finish every step that can refuse the run before claiming the output
+    # folder. For example, a run refused for warmup_updates = 5 can be retried
+    # with 2 and the same out_dir, because nothing was created.
     logger.info("Checking training and validation reports...")
     start = perf_counter()
     train_split = read_checked_split(cfg.train_report, expected="train")
     val_split = read_checked_split(cfg.validation_report, expected="validation")
     report_seconds = perf_counter() - start
 
+    seed_everything(cfg.seed)
+    start = perf_counter()
+    logger.info("Loading tokenizer...")
+    tokenizer = load_tokenizer()
+    pad_id = tokenizer.pad_token_id
+    if pad_id is None:
+        pad_id = tokenizer.eos_token_id
+    logger.info("Converting boards and teacher moves to tokens...")
+    training_examples = load_examples(train_split, tokenizer)
+    validation_examples = load_examples(val_split, tokenizer)
+    if cfg.validation_limit:
+        validation_examples = validation_examples[: cfg.validation_limit]
+    load_seconds = report_seconds + (perf_counter() - start)
+    logger.info(
+        "Planning updates for %d training examples and %d validation boards...",
+        len(training_examples),
+        len(validation_examples),
+    )
+
+    # Each group of training examples changes the model's weights once.
+    # Count those updates so the scheduler can plan the learning rate
+    # for the whole run. Using the same seed recreates the same groups
+    # when training starts.
+    #
+    # For example, if one epoch contains 263 updates but max_updates
+    # is 3, the scheduler only needs to plan for 3 updates.
+    start_seconds = perf_counter()
+    total_updates = count_updates(training_examples, cfg)
+    plan_seconds = perf_counter() - start_seconds
+
+    pre_run_validation(training_examples, validation_examples, total_updates, cfg)
+    data = ValidationData(validation_examples, pad_id, cfg)
+    startup_timings = {"load_and_tokenize": load_seconds, "plan_updates": plan_seconds}
+    # Describe the code and inputs now. Loading the weights can take minutes,
+    # and a commit made meanwhile would not be the code this run uses.
+    manifest = build_manifest(cfg, config_bytes, train_split, val_split, startup_timings, total_updates)
+
+    logger.info("Loading %s on %s for %d updates...", cfg.model, cfg.device, total_updates)
+    model = load_for_training(cfg.model, len(tokenizer), cfg.seed, cfg.device)
+
+    # Another run may have claimed the folder while we were loading. The writer
+    # creates it in one step, so only one of the two runs can continue.
     with RunResultWriter(cfg.out_dir, cfg.timers) as writer:
         logger.info("Writing results to %s", cfg.out_dir)
-        seed_everything(cfg.seed)
-        start = perf_counter()
-        logger.info("Loading tokenizer...")
-        tokenizer = load_tokenizer()
-        pad_id = tokenizer.pad_token_id
-        if pad_id is None:
-            pad_id = tokenizer.eos_token_id
-        logger.info("Converting boards and teacher moves to tokens...")
-        training_examples = load_examples(train_split, tokenizer)
-        validation_examples = load_examples(val_split, tokenizer)
-        if cfg.validation_limit:
-            validation_examples = validation_examples[: cfg.validation_limit]
-        load_seconds = report_seconds + (perf_counter() - start)
-        logger.info(
-            "Planning updates for %d training examples and %d validation boards...",
-            len(training_examples),
-            len(validation_examples),
-        )
-
-        # Each group of training examples changes the model's weights once.
-        # Count those updates so the scheduler can plan the learning rate
-        # for the whole run. Using the same seed recreates the same groups
-        # when training starts.
-        #
-        # For example, if one epoch contains 263 updates but max_updates
-        # is 3, the scheduler only needs to plan for 3 updates.
-        start_seconds = perf_counter()
-        total_updates = count_updates(training_examples, cfg)
-        plan_seconds = perf_counter() - start_seconds
-
-        pre_run_validation(training_examples, validation_examples, total_updates, cfg)
-        data = ValidationData(validation_examples, pad_id, cfg)
-        startup_timings = {"load_and_tokenize": load_seconds, "plan_updates": plan_seconds}
-        writer.write_manifest(build_manifest(cfg, config_bytes, train_split, val_split, startup_timings))
-
-        logger.info("Loading %s on %s for %d updates...", cfg.model, cfg.device, total_updates)
-        model = load_for_training(cfg.model, len(tokenizer), cfg.seed, cfg.device)
+        writer.write_manifest(manifest)
         optimizer = make_optimizer(model, cfg)
         scheduler = make_scheduler(optimizer, cfg, total_updates)
         timer = Timers(cfg.device, enabled=cfg.timers)
