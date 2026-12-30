@@ -684,7 +684,7 @@ def test_validation_weights_each_answer_token_equally(tiny, cfg, monkeypatch, ca
     monkeypatch.setattr(validation, "summed_answer_loss", loss)
     monkeypatch.setattr(movematch, "generate_moves", generate)
     tiny.eval()
-    loss_value, matches = validation.evaluate(tiny, AsciiTokenizer(), data)
+    loss_value, matches = validation.evaluate(tiny, AsciiTokenizer(), data, where="epoch 1")
     assert graded == [5, 6]
     assert loss_value == pytest.approx(16 / 11)  # 5 hold tokens and 6 launch tokens, including both ends.
     assert matches == movematch.MoveMatchResult(2, 2, 1, 1)
@@ -695,7 +695,7 @@ def test_training_still_updates_after_validation(tiny, cfg):
     examples = [make_example("a", "hold")]
     data = validation.ValidationData(examples, pad_id=0, cfg=replace(cfg, answer_cap=5))
     before = tiny.lm_head.weight.detach().clone()
-    loss, _ = validation.evaluate(tiny, AsciiTokenizer(), data)
+    loss, _ = validation.evaluate(tiny, AsciiTokenizer(), data, where="epoch 1")
     assert loss > 0
     assert tiny.training
     assert torch.equal(before, tiny.lm_head.weight)
@@ -712,8 +712,8 @@ def test_validation_refuses_non_finite_loss(tiny, cfg, monkeypatch, bad):
     examples = [make_example("a", "hold")]
     data = validation.ValidationData(examples, pad_id=0, cfg=cfg)
     monkeypatch.setattr(validation, "summed_answer_loss", lambda logits, targets: (torch.tensor(bad), 1))
-    with pytest.raises(FloatingPointError, match="validation loss"):
-        validation.evaluate(tiny, None, data)
+    with pytest.raises(FloatingPointError, match="epoch 7: validation loss"):
+        validation.evaluate(tiny, None, data, where="epoch 7")
     assert tiny.training
 
 

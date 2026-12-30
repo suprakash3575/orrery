@@ -70,7 +70,9 @@ class EpochResult:
     real_tokens: int  # Training prompts and answers, excluding padding.
 
 
-def validation_loss(model: Qwen3ForCausalLM, val_batches: list[Batch], cfg: RunConfig) -> float:
+def _validation_loss(
+    model: Qwen3ForCausalLM, val_batches: list[Batch], cfg: RunConfig, *, where: str
+) -> float:
     """Return the model's average penalty for predicting the teacher's next token.
 
     A token is one piece of the move text or the signal that ends the move.
@@ -79,7 +81,8 @@ def validation_loss(model: Qwen3ForCausalLM, val_batches: list[Batch], cfg: RunC
 
     Each answer token counts equally, including the end token. The board
     and any padding added to make rows the same length are excluded.
-    Call evaluate() to put the model in evaluation mode before scoring.
+    Run inside evaluate() so both checks use the configured precision
+    and PyTorch can discard each batch's gradient history.
     """
     # Give each answer token equal weight. If two batches have penalties
     # of 4 over 2 tokens and 6 over 6 tokens, the mean is 10 / 8 = 1.25.
@@ -95,7 +98,7 @@ def validation_loss(model: Qwen3ForCausalLM, val_batches: list[Batch], cfg: RunC
     # Read the total once. Reject invalid scores before ranking epochs.
     loss = loss_sum.item() / graded
     if not math.isfinite(loss):
-        raise FloatingPointError(f"validation loss is {loss}")
+        raise FloatingPointError(f"{where}: validation loss is {loss}")
     return loss
 
 
@@ -103,6 +106,8 @@ def evaluate(
     model: Qwen3ForCausalLM,
     tokenizer: Any,
     data: ValidationData,
+    *,
+    where: str,
 ) -> tuple[float, MoveMatchResult]:
     """Return the validation loss and move match results for the same boards.
 
@@ -113,14 +118,17 @@ def evaluate(
     2. For move match, show the model only the board.
        It earns a match if it writes "hold" exactly and then stops.
 
-    The model returns to its previous mode even if either check fails.
+    Pass the epoch label (for example, "epoch 7") as where so a failed
+    loss calculation identifies the epoch before we have an EpochResult.
+    Full fine-tuning uses the same mode for every layer. The model
+    returns to that mode even if either check fails.
     """
     cfg = data._cfg
     was_training = model.training
     model.eval()
     try:
         with torch.inference_mode(), autocast(cfg):
-            loss = validation_loss(model, data._batches, cfg)
+            loss = _validation_loss(model, data._batches, cfg, where=where)
             move_match_results = evaluate_move_match(
                 model, tokenizer, data._examples, cfg.answer_cap, cfg.eval_boards_per_call
             )
