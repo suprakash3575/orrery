@@ -3,6 +3,8 @@ python/.venv/
 __pycache__/
 *.py[cod]
 runs/
+# This directory contains the SFT runner's Python source.
+!/python/orrery/llm/runs/
 
 # Terraform keeps local provider downloads, state, and machine-specific input
 # values here. State records the rented Vast.ai instance, so it must stay local

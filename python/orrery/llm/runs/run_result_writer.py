@@ -1,0 +1,126 @@
+"""Keep one training run's settings, progress and best score together."""
+
+from __future__ import annotations
+
+import csv
+from contextlib import ExitStack
+from dataclasses import asdict
+from pathlib import Path
+from typing import TYPE_CHECKING, Self, TextIO
+
+from orrery.jsonio import write_json_atomic
+
+from ..timers import Timers
+
+if TYPE_CHECKING:
+    from ..train import UpdateResult
+    from ..validation import EpochResult
+
+
+class RunResultWriter:
+    """Claim a fresh folder and keep the CSV files open for the duration of the run."""
+
+    def __init__(self, out_dir: Path, timers: bool) -> None:
+        self.out_dir = out_dir
+        self.timers = timers
+
+    def __enter__(self) -> Self:
+        # Creating the directory claims it in one step. Two runs starting
+        # together cannot both get permission to write the same results.
+        self.out_dir.mkdir(parents=True, exist_ok=False)
+
+        # If opening the third file fails, the stack closes the first two.
+        # After all three open, keep them until the run finishes or fails.
+        with ExitStack() as files:
+            self._updates = self._open(
+                files,
+                "updates.csv",
+                (
+                    "epoch",
+                    "update",
+                    "learning_rate",
+                    "loss",
+                    "grad_norm",
+                    "real_tokens",
+                    "padding_tokens",
+                    "graded_tokens",
+                ),
+            )
+            self._timings = self._open(files, "timings.csv", ("update", *Timers.PHASES))
+            self._epochs = self._open(
+                files,
+                "epochs.csv",
+                (
+                    "epoch",
+                    "validation_loss",
+                    "move_match",
+                    "move_match_launch_turns",
+                    "examples",
+                    "launch_examples",
+                    "train_seconds",
+                    "real_tokens_per_second",
+                ),
+            )
+            self._files = files.pop_all()
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self._files.close()
+
+    def _open(self, files: ExitStack, name: str, columns: tuple[str, ...]) -> TextIO:
+        output = files.enter_context((self.out_dir / name).open("x", encoding="utf-8", newline=""))
+        self._row(output, *columns)
+        return output
+
+    @staticmethod
+    def _row(output: TextIO, *values: object) -> None:
+        csv.writer(output).writerow(values)
+        output.flush()  # Make completed rows visible while training is still running.
+
+    def write_training_update(self, epoch: int, update: int, result: UpdateResult) -> None:
+        self._row(
+            self._updates,
+            epoch,
+            update,
+            result.learning_rate,
+            result.loss,
+            result.grad_norm,
+            result.real_tokens,
+            result.padding_tokens,
+            result.graded_tokens,
+        )
+        if self.timers:
+            self._row(self._timings, update, *(result.seconds[phase] for phase in Timers.PHASES))
+
+    def write_epoch(self, result: EpochResult) -> None:
+        matches = result.move_match_results
+        # A missing launch rate becomes an empty CSV cell. A zero means
+        # there were launch turns and the model missed every one.
+        self._row(
+            self._epochs,
+            result.epoch,
+            result.validation_loss,
+            matches.overall_match_rate,
+            matches.launch_match_rate,
+            matches.total_moves,
+            matches.teacher_launch_moves,
+            result.train_seconds,
+            result.real_tokens / result.train_seconds,
+        )
+
+    def write_manifest(self, manifest: dict[str, object]) -> None:
+        write_json_atomic(self.out_dir / "manifest.json", manifest)
+
+    def write_best_epoch(self, best: EpochResult) -> None:
+        # Replace the whole record together so readers never see half a score.
+        matches = best.move_match_results
+        write_json_atomic(
+            self.out_dir / "best.json",
+            {
+                "epoch": best.epoch,
+                "validation_loss": best.validation_loss,
+                **asdict(matches),
+                "move_match": matches.overall_match_rate,
+                "launch_rate": matches.launch_match_rate,
+            },
+        )

@@ -6,11 +6,15 @@ only at boards where the teacher launched gives 0 of 1 (0%). We report
 both scores so frequent holds can't hide missed launches.
 """
 
+import logging
 from dataclasses import dataclass
+from math import ceil
 from typing import Any
 
 from .data import Example
 from .generate import Answer, generate_moves
+
+logger = logging.getLogger(__name__)
 
 HOLD = "hold"  # textplay.HoldText in Go
 
@@ -118,8 +122,12 @@ def evaluate_move_match(
     # Fewer boards per call use less memory. With two boards per call, we
     # send [A, B], [C, D], then [E] so answers stay in teacher move order.
     answers: list[Answer] = []
-    for start in range(0, len(examples), boards_per_call):
+    # Show each group on small runs, but keep long runs to about ten progress lines.
+    report_every = max(1, ceil(len(examples) / (10 * boards_per_call)))
+    for group, start in enumerate(range(0, len(examples), boards_per_call), start=1):
         validation_batch = examples[start : start + boards_per_call]
         answers += generate_moves(model, tokenizer, [e.board for e in validation_batch], cap)
+        if group % report_every == 0 or len(answers) == len(examples):
+            logger.info("Generated validation moves for %d/%d boards", len(answers), len(examples))
 
     return count_matches(examples, answers)

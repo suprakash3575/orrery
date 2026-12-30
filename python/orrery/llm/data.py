@@ -39,6 +39,7 @@ class CheckedRun:
 class CheckedSplit:
     split: str  # "train" or "validation", from the report, never a folder name
     runs: tuple[CheckedRun, ...]
+    report_sha256: str  # Identifies the exact split report used to select these runs.
 
 
 @dataclass(frozen=True)
@@ -107,7 +108,10 @@ def load_examples(split: CheckedSplit, tokenizer: Any) -> list[Example]:
 def read_checked_split(report_path: Path, expected: str) -> CheckedSplit:
     """Return the split only if every check passed and no file changed since."""
 
-    report = json.loads(report_path.read_text())
+    # The manifest must describe the report we actually parsed, even if
+    # someone replaces it while the trainer is loading the examples.
+    report_bytes = report_path.read_bytes()
+    report = json.loads(report_bytes)
     if report.get("passed") is not True:
         raise SplitRefused(f"{report_path}: the split check did not pass")
 
@@ -151,7 +155,7 @@ def read_checked_split(report_path: Path, expected: str) -> CheckedSplit:
                 "recorded for this run; run make sft-check again"
             )
         runs.append(CheckedRun(entry["name"], directory, data))
-    return CheckedSplit(report["split"], tuple(runs))
+    return CheckedSplit(report["split"], tuple(runs), hashlib.sha256(report_bytes).hexdigest())
 
 
 def make_batch(examples: list[Example], pad_id: int) -> Batch:

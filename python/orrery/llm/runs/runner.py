@@ -1,0 +1,287 @@
+"""Train on the teacher's moves, validate after each epoch and return the best result."""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import platform
+import subprocess
+from dataclasses import asdict, dataclass
+from time import perf_counter
+
+import torch
+
+from orrery.paths import REPOSITORY_ROOT
+
+from ..adamw import count_updates, make_optimizer, make_scheduler
+from ..data import CheckedSplit, Example, epoch_updates, load_examples, read_checked_split
+from ..models import load_for_training, resolve_training_model
+from ..sequence import PROMPT_VERSION
+from ..sft import seed_everything
+from ..sft_config import RunConfig
+from ..timers import Timers
+from ..tokenizer import TOKENIZER_REPO, TOKENIZER_REVISION, load_tokenizer
+from ..train import train_one_update
+from ..validation import EpochResult, ValidationData, best_epoch, evaluate
+from .run_result_writer import RunResultWriter
+
+logger = logging.getLogger(__name__)
+
+
+def pre_run_validation(train: list[Example], val: list[Example], total_updates: int, cfg: RunConfig) -> None:
+    """Catch unusable data and schedules before loading the model's weights."""
+    if not train:
+        raise ValueError("the train split has no examples")
+    if not val:
+        raise ValueError("the validation split has no examples")
+    if total_updates < 1:
+        raise ValueError("the run has no updates")
+    # A limit of 3 updates with 2 warm-up steps leaves one step after warm-up.
+    if cfg.warmup_updates >= total_updates:
+        raise ValueError(
+            f"warmup_updates is {cfg.warmup_updates}, but the run has only {total_updates} updates. "
+            "Leave at least one update after warm-up."
+        )
+    longest = max(example.length for example in train)
+    if longest > cfg.token_budget:
+        raise ValueError(
+            f"the longest training example needs {longest:,} tokens, over token_budget {cfg.token_budget:,}"
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class DeviceInfo:
+    """The training device selected in the config and the chip that ran it."""
+
+    backend: str  # cpu, mps or cuda
+    name: str  # Hardware name, for example Apple M5.
+
+
+@dataclass(frozen=True, kw_only=True)
+class CudaDeviceInfo(DeviceInfo):
+    """Only NVIDIA devices add these two versions to the manifest."""
+
+    cuda: str | None  # CUDA version used to build PyTorch.
+    driver: str | None  # Unknown if nvidia-smi cannot report the driver version.
+
+
+def _hardware_value(*command: str) -> str | None:
+    """A missing or unresponsive hardware utility should never block training."""
+    try:
+        output = subprocess.check_output(command, text=True, stderr=subprocess.DEVNULL, timeout=5)
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return None
+    # nvidia-smi reports the same driver once per GPU. An empty reply
+    # means the version is unknown.
+    return output.strip().partition("\n")[0] or None
+
+
+def describe_device(device: str) -> DeviceInfo:
+    """Record which chip ran the training so timings can be compared later."""
+    if device == "cuda":
+        driver = _hardware_value("nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader")
+        return CudaDeviceInfo(
+            backend=device, name=torch.cuda.get_device_name(), cuda=torch.version.cuda, driver=driver
+        )
+
+    if platform.system() == "Darwin":
+        # If macOS blocks the chip name lookup, record the architecture (e.g. arm64).
+        chip = _hardware_value("sysctl", "-n", "machdep.cpu.brand_string") or platform.machine()
+    else:
+        chip = platform.processor() or platform.machine()
+    return DeviceInfo(backend=device, name=chip)
+
+
+def _git_output(*args: str) -> str | None:
+    """Return Git's answer when available, or None when we cannot check."""
+    # A training host may have only a copy of the source. Avoid picking up
+    # an unrelated repository from a parent directory in that case.
+    if not (REPOSITORY_ROOT / ".git").exists():
+        return None
+    try:
+        result = subprocess.run(
+            ["git", *args], cwd=REPOSITORY_ROOT, capture_output=True, text=True, check=True
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return result.stdout.strip()
+
+
+def build_manifest(
+    cfg: RunConfig,
+    config_bytes: bytes,
+    train_split: CheckedSplit,
+    val_split: CheckedSplit,
+    startup_seconds: dict[str, float],
+) -> dict[str, object]:
+    """Record the exact inputs and software used to start this run."""
+    import transformers
+
+    commit = _git_output("rev-parse", "HEAD")
+    status = _git_output("status", "--porcelain")
+    pin = resolve_training_model(cfg.model)
+    splits = (train_split, val_split)
+
+    return {
+        "commit": commit,
+        # An empty status means clean. A missing status means unknown (JSON null).
+        "uncommitted_changes": bool(status) if status is not None else None,
+        "config": config_bytes.decode("utf-8"),
+        "config_sha256": hashlib.sha256(config_bytes).hexdigest(),
+        "split_reports": {split.split: split.report_sha256 for split in splits},
+        # Both splits can contain a run called v2. Keep train/v2 and
+        # validation/v2 separate and hash the bytes we actually loaded.
+        "examples_sha256": {
+            f"{split.split}/{run.name}": hashlib.sha256(run.examples_bytes).hexdigest()
+            for split in splits
+            for run in split.runs
+        },
+        "model": cfg.model if pin is None else asdict(pin),
+        "tokenizer": {"repo": TOKENIZER_REPO, "revision": TOKENIZER_REVISION},
+        "prompt_version": PROMPT_VERSION,
+        "precision": cfg.precision,
+        "device": asdict(describe_device(cfg.device)),
+        "platform": platform.platform(),
+        "versions": {
+            "python": platform.python_version(),
+            "torch": torch.__version__,
+            "transformers": transformers.__version__,
+        },
+        "seed": cfg.seed,
+        "deterministic": torch.are_deterministic_algorithms_enabled(),
+        "startup_seconds": startup_seconds,
+    }
+
+
+def run(cfg: RunConfig, config_bytes: bytes) -> EpochResult:
+    """Run one configuration. Keep the records of completed work even on failure."""
+    # Reports can still point to an old checkout. Check both before claiming
+    # the output folder so a corrected report can be retried with the same config.
+    logger.info("Checking training and validation reports...")
+    start = perf_counter()
+    train_split = read_checked_split(cfg.train_report, expected="train")
+    val_split = read_checked_split(cfg.validation_report, expected="validation")
+    report_seconds = perf_counter() - start
+
+    with RunResultWriter(cfg.out_dir, cfg.timers) as writer:
+        logger.info("Writing results to %s", cfg.out_dir)
+        seed_everything(cfg.seed)
+        start = perf_counter()
+        logger.info("Loading tokenizer...")
+        tokenizer = load_tokenizer()
+        pad_id = tokenizer.pad_token_id
+        if pad_id is None:
+            pad_id = tokenizer.eos_token_id
+        logger.info("Converting boards and teacher moves to tokens...")
+        training_examples = load_examples(train_split, tokenizer)
+        validation_examples = load_examples(val_split, tokenizer)
+        if cfg.validation_limit:
+            validation_examples = validation_examples[: cfg.validation_limit]
+        load_seconds = report_seconds + (perf_counter() - start)
+        logger.info(
+            "Planning updates for %d training examples and %d validation boards...",
+            len(training_examples),
+            len(validation_examples),
+        )
+
+        # Each group of training examples changes the model's weights once.
+        # Count those updates so the scheduler can plan the learning rate
+        # for the whole run. Using the same seed recreates the same groups
+        # when training starts.
+        #
+        # For example, if one epoch contains 263 updates but max_updates
+        # is 3, the scheduler only needs to plan for 3 updates.
+        start_seconds = perf_counter()
+        total_updates = count_updates(training_examples, cfg)
+        plan_seconds = perf_counter() - start_seconds
+
+        pre_run_validation(training_examples, validation_examples, total_updates, cfg)
+        data = ValidationData(validation_examples, pad_id, cfg)
+        startup_timings = {"load_and_tokenize": load_seconds, "plan_updates": plan_seconds}
+        writer.write_manifest(build_manifest(cfg, config_bytes, train_split, val_split, startup_timings))
+
+        logger.info("Loading %s on %s for %d updates...", cfg.model, cfg.device, total_updates)
+        model = load_for_training(cfg.model, len(tokenizer), cfg.seed, cfg.device)
+        optimizer = make_optimizer(model, cfg)
+        scheduler = make_scheduler(optimizer, cfg, total_updates)
+        timer = Timers(cfg.device, enabled=cfg.timers)
+
+        results: list[EpochResult] = []
+        curr_update = 0
+        for epoch_index in range(cfg.epochs):
+            # The first shuffle uses seed + 0. Reports call this epoch 1.
+            epoch = epoch_index + 1
+            logger.info("Epoch %d/%d | Starting training", epoch, cfg.epochs)
+            # Count tokens per epoch, but keep counting weight updates across epochs.
+            real_tokens = 0
+            # Wait for earlier device work to finish before timing this epoch.
+            timer.synchronize()
+            start_secs = perf_counter()
+
+            # Each group changes the weights once, even if it spans several batches.
+            for group in epoch_updates(
+                training_examples, cfg.tokens_per_update, cfg.seed, epoch_index, cfg.window
+            ):
+                result = train_one_update(
+                    model,
+                    optimizer,
+                    scheduler,
+                    group,
+                    pad_id,
+                    cfg,
+                    timer,
+                    where=f"epoch {epoch}, update {curr_update}",
+                )
+                # Log the first update as 0, then count it as one completed update.
+                writer.write_training_update(epoch, curr_update, result)
+                real_tokens += result.real_tokens
+                curr_update += 1
+                logger.info(
+                    "Epoch %d/%d | Completed %d/%d updates | Loss %.4f | Learning rate %.6g | %d tokens",
+                    epoch,
+                    cfg.epochs,
+                    curr_update,
+                    total_updates,
+                    result.loss,
+                    result.learning_rate,
+                    result.real_tokens,
+                )
+                # Stop training at the limit, but still validate this partial epoch.
+                if curr_update == total_updates:
+                    break
+
+            # Include the last GPU operations in training time and exclude validation.
+            timer.synchronize()
+            train_seconds = perf_counter() - start_secs
+
+            # Score the model on the same validation boards after every epoch.
+            logger.info(
+                "Epoch %d/%d | Validating on %d boards...", epoch, cfg.epochs, len(validation_examples)
+            )
+            loss, matches = evaluate(model, tokenizer, data, where=f"epoch {epoch}")
+            current = EpochResult(
+                epoch=epoch,
+                validation_loss=loss,
+                move_match_results=matches,
+                train_seconds=train_seconds,
+                real_tokens=real_tokens,
+            )
+            # Record every epoch in epochs.csv. An earlier epoch can still lead in best.json.
+            results.append(current)
+            best = best_epoch(results)
+            writer.write_epoch(current)
+            writer.write_best_epoch(best)
+            logger.info(
+                "Epoch %d/%d | Validation loss %.4f | Matched %d/%d moves | Best epoch %d",
+                epoch,
+                cfg.epochs,
+                loss,
+                matches.exact_matches,
+                matches.total_moves,
+                best.epoch,
+            )
+            # Once the final scores are saved, skip any remaining epochs.
+            if curr_update == total_updates:
+                return best
+
+        raise RuntimeError(f"planned {total_updates} updates but completed {curr_update}")

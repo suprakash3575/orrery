@@ -47,7 +47,7 @@ SFT_RUN_DIRS = $(sort $(abspath $(wildcard $(RUNS))))
 # e.g. RUFF_PATHS="orrery/llm/models.py tests/test_models.py".
 RUFF_PATHS ?=
 
-.PHONY: help sim arena arena-help arena-linux env smoke train train-4p random-baseline diagnose control-center exp-preflight exp-smoke exp-smoke-gpu exp-run exp-status exp-analyze botcheck sft-check python-test python-lint python-lint-check format-check build vet test race check
+.PHONY: help sim arena arena-help arena-linux env smoke train train-4p random-baseline diagnose control-center exp-preflight exp-smoke exp-smoke-gpu exp-run exp-status exp-analyze botcheck sft-check sft-train python-test python-lint python-lint-check format-check build vet test race check
 
 help:
 	@printf '%s\n' \
@@ -76,6 +76,7 @@ help:
 		'' \
 		'Check the SFT dataset:' \
 		'  sft-check     Check an O2 dataset split: each run, then all together (SPLIT=train RUNS="runs/o2/train/*")' \
+		'  sft-train     Train on checked teacher moves (CONFIG=configs/o3/tiny.toml)' \
 		'' \
 		'Package Orrery:' \
 		'  arena-linux   Build a static linux/amd64 arena binary into .build/linux-amd64/' \
@@ -199,6 +200,12 @@ sft-check:
 	done
 	@printf '== split check: %s\n' '$(SPLIT)'
 	cd python && $(UV) run python -m scripts.check_sft_split --split $(SPLIT) --out $(abspath $(SFT_OUT)) $(SFT_RUN_DIRS)
+
+sft-train:
+	@test -n "$$CONFIG" || { printf '%s\n' 'sft-train needs CONFIG=<a run config>, such as CONFIG=configs/o3/tiny.toml' >&2; exit 2; }
+	@printf 'Starting SFT with %s\n' "$$CONFIG" >&2
+	@config="$$CONFIG"; case "$$config" in /*) ;; *) config="$$PWD/$$config" ;; esac; \
+		cd python && $(UV) run --group llm python -m scripts.train_sft --config "$$config"
 
 # python-test includes the llm group: the SFT tests build a tiny Qwen3 model,
 # which needs transformers. No test downloads a model or a tokenizer.
