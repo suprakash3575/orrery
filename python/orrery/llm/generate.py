@@ -12,7 +12,7 @@ from typing import Any
 import torch
 
 from .sequence import build_prompt_ids
-from .tokenizer import TOKEN_LIMIT
+from .tokenizer import CONTEXT_TOKENS
 
 
 @dataclass(frozen=True)
@@ -24,8 +24,11 @@ class Answer:
 
 
 def fits(prompt_tokens: int, cap: int) -> bool:
-    """Can we read the board and still leave room for all cap tokens?"""
-    return prompt_tokens + cap <= TOKEN_LIMIT
+    """Can the model fit the prompt and the full answer cap in its context?"""
+    # O2 reserves a quarter of the context when checking training examples.
+    # Generation can use that space because the answer may be longer than
+    # the teacher's move, including its end token.
+    return prompt_tokens + cap <= CONTEXT_TOKENS
 
 
 def generate_moves(model: Any, tokenizer: Any, boards: list[str], cap: int) -> list[Answer]:
@@ -57,7 +60,7 @@ def generate_moves(model: Any, tokenizer: Any, boards: list[str], cap: int) -> l
         if not fits(len(prompt), cap):
             raise ValueError(
                 f"board {i}: {len(prompt):,} prompt tokens plus a {cap}-token cap "
-                f"is over the {TOKEN_LIMIT:,}-token limit"
+                f"is over the {CONTEXT_TOKENS:,}-token limit"
             )
 
     # Board A's prompt is [5, 6] and B's is [2, 4, 6]. Both rows need
