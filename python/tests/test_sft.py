@@ -691,6 +691,42 @@ def test_validation_weights_each_answer_token_equally(tiny, cfg, monkeypatch, ca
     assert not tiny.training
 
 
+def test_validation_uses_bf16_for_loss_and_generation(tiny, cfg):
+    cfg = replace(cfg, precision="bf16", answer_cap=5)
+    data = validation.ValidationData([make_example("a", "hold")], pad_id=0, cfg=cfg)
+    precisions = []
+
+    def record_precision(module, inputs, output):
+        precisions.append(output.dtype)
+
+    # lm_head is the language model's final layer. A forward hook tells
+    # PyTorch to call record_precision each time that layer produces scores.
+    # For loss, one call scores h, o, l, d and the end token together.
+    # To write its own move, the model makes at least one more call,
+    # predicting one token at a time.
+    with tiny.lm_head.register_forward_hook(record_precision):
+        validation.evaluate(tiny, AsciiTokenizer(), data, where="epoch 1")
+
+    assert len(precisions) >= 2
+    assert all(dtype == torch.bfloat16 for dtype in precisions)
+
+
+@pytest.mark.parametrize("was_training", [True, False])
+def test_validation_restores_mode_when_move_match_fails(tiny, cfg, monkeypatch, was_training):
+    data = validation.ValidationData([make_example("a", "hold")], pad_id=0, cfg=cfg)
+    tiny.train(was_training)
+
+    def fail(*args):
+        assert not tiny.training
+        assert torch.is_inference_mode_enabled()
+        raise RuntimeError("generation failed")
+
+    monkeypatch.setattr(validation, "evaluate_move_match", fail)
+    with pytest.raises(RuntimeError, match="generation failed"):
+        validation.evaluate(tiny, AsciiTokenizer(), data, where="epoch 1")
+    assert tiny.training is was_training
+
+
 def test_training_still_updates_after_validation(tiny, cfg):
     examples = [make_example("a", "hold")]
     data = validation.ValidationData(examples, pad_id=0, cfg=replace(cfg, answer_cap=5))
