@@ -283,6 +283,43 @@ tokens. Each batch fits 25,000 tokens including padding. Lowering the batch
 budget can split the work into more batches while keeping the same examples
 together for each weight change.
 
+## Train on the teacher's moves
+
+Run these commands from the repository root. The split reports record
+absolute paths, so repeat both checks if you moved the datasets or copied
+them to another machine.
+
+```bash
+make sft-check SPLIT=train RUNS="runs/o2/train/*"
+make sft-check SPLIT=validation RUNS="runs/o2/validation/*"
+make sft-train CONFIG=configs/o3/tiny.toml
+```
+
+The [tiny configuration](configs/o3/tiny.toml) runs a small model on the
+CPU for up to three weight updates. It then scores the first 16 validation
+boards, eight at a time. This short run checks that the training loop works.
+
+The terminal shows data loading, completed updates, training loss and
+validation progress. Update numbers in `updates.csv` start at zero, so
+the first row corresponds to 1 of 3 completed updates. Progress goes to
+standard error and the final best epoch summary goes to standard output.
+
+The trainer creates `runs/tiny/` and refuses to overwrite an existing folder.
+For another run, choose a new `out_dir` in the configuration. Relative paths
+are resolved from the configuration file's directory.
+
+| File | What it records |
+|---|---|
+| `manifest.json` | Settings, dataset hashes, hardware and software versions. Git fields are `null` when unavailable. |
+| `updates.csv` | Loss, learning rate, gradient size and token counts for each weight update. |
+| `timings.csv` | Time spent in each part of an update. With timers off, only the header is written. |
+| `epochs.csv` | Training speed and validation scores for each pass through the data, including a partial final pass. |
+| `best.json` | The best epoch so far and its validation scores. |
+
+The highest fraction of exact moves wins. Lower validation loss breaks a
+tie, followed by the earlier epoch. The trainer saves measurements only.
+It does not save a copy of the trained weights.
+
 ## Run the checks
 
 ```bash
