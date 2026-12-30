@@ -2,8 +2,8 @@
 # loop runs, not that anything useful is learned. Every field is explained on
 # RunConfig in python/orrery/llm/sft_config.py. Paths are read from this file's folder.
 model = "tiny"
-train_report = "../../runs/o2/reports/train/split-report.json"
-validation_report = "../../runs/o2/reports/validation/split-report.json"
+train_report = "../../runs/datasets/teacher-v1/reports/train/split-report.json"
+validation_report = "../../runs/datasets/teacher-v1/reports/validation/split-report.json"
 seed = 1
 # Sort this many shuffled examples together to reduce padding.
 window = 1000
@@ -23,7 +23,7 @@ device = "cpu"
 answer_cap = 106
 eval_boards_per_call = 8
 timers = true
-out_dir = "../../runs/tiny"
+out_dir = "../../runs/sft/tiny-001"
 # Limits for a short test run. A real run sets both to 0, meaning no limit.
 max_updates = 3
 validation_limit = 16

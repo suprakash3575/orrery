@@ -45,7 +45,7 @@ from scripts import train_sft
 if TYPE_CHECKING:
     from transformers import Qwen3ForCausalLM
 
-TINY_CONFIG = REPOSITORY_ROOT / "configs" / "o3" / "tiny.toml"
+TINY_CONFIG = REPOSITORY_ROOT / "configs" / "sft" / "tiny.toml"
 
 
 def write_config(path: Path, key: str, line: str) -> None:
@@ -64,11 +64,11 @@ def test_tiny_config_loads():
     assert cfg.model == "tiny"
     assert cfg.window == 1000
     assert cfg.max_grad_norm == 1.0
-    reports = REPOSITORY_ROOT / "runs" / "o2" / "reports"
+    reports = REPOSITORY_ROOT / "runs" / "datasets" / "teacher-v1" / "reports"
     assert cfg.train_report == (reports / "train" / "split-report.json").resolve()
     assert cfg.validation_report == (reports / "validation" / "split-report.json").resolve()
     # Read from the config's folder, not from wherever the tests run.
-    assert cfg.out_dir == (REPOSITORY_ROOT / "runs" / "tiny").resolve()
+    assert cfg.out_dir == (REPOSITORY_ROOT / "runs" / "sft" / "tiny-001").resolve()
 
 
 @pytest.mark.parametrize("seed", [-(2**63), 2**64 - 1])
