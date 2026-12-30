@@ -41,7 +41,10 @@ func New(config Config, planets []Planet, comets []Comet) (*Game, error) {
 	// entirely when orbits are off keeps a static game's later draws, such as
 	// comet spawns, unaffected by this feature.
 	if config.OrbitsEnabled {
-		g.OrbitRate = MinOrbitRate + (MaxOrbitRate-MinOrbitRate)*config.Rand.Float64()
+		// float64 rounds the product before the addition. Without it, some
+		// chips do both steps with one rounding, and the same seed could give
+		// a rate that differs in its last digit.
+		g.OrbitRate = MinOrbitRate + float64((MaxOrbitRate-MinOrbitRate)*config.Rand.Float64())
 	}
 	// seen tracks IDs across both planets and comets, since the two kinds
 	// share one ID space and a duplicate between them is still a collision.

@@ -98,8 +98,14 @@ func sampleV2StaticGroup(rng *rand.Rand, config game.Config, placed []game.Plane
 		if minOrbital > maxOrbital {
 			continue
 		}
-		orbital := minOrbital + rng.Float64()*(maxOrbital-minOrbital)
-		x, y := sun.X+orbital*cos, sun.Y+orbital*sin
+		// float64 rounds each product before the addition, so chips that can
+		// do both steps at once still agree. See placePair for an example.
+		//
+		// Known gap: math.Cos and math.Sin have the same rounding difference
+		// inside Go's own code. About 3 in 100 V2 maps can still differ in a
+		// last digit between Apple and Intel-type chips.
+		orbital := minOrbital + float64(rng.Float64()*(maxOrbital-minOrbital))
+		x, y := sun.X+float64(orbital*cos), sun.Y+float64(orbital*sin)
 		if x-sun.X < radius+5 || y-sun.Y < radius+5 {
 			continue
 		}
@@ -136,8 +142,9 @@ func sampleV2OrdinaryGroup(rng *rand.Rand, config game.Config, placed []game.Pla
 		if maxX <= minX || maxY <= minY {
 			break
 		}
-		x := minX + rng.Float64()*(maxX-minX)
-		y := minY + rng.Float64()*(maxY-minY)
+		// Round each product first, as in sampleV2StaticGroup.
+		x := minX + float64(rng.Float64()*(maxX-minX))
+		y := minY + float64(rng.Float64()*(maxY-minY))
 		orbital := math.Hypot(x-sun.X, y-sun.Y)
 		if orbital < config.SunRadius+radius+v2SunClearance {
 			continue
