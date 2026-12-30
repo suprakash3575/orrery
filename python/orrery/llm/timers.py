@@ -1,8 +1,8 @@
 """Measure the five parts of one SFT weight update."""
 
-import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from time import perf_counter
 
 import torch
 
@@ -37,7 +37,7 @@ class Timers:
         # A GPU can still be busy when Python moves on. Exclude earlier
         # work at the start and include this block's last operation at the end.
         self.synchronize()
-        start = time.perf_counter()
+        start = perf_counter()
         yield
         self.synchronize()
-        self.seconds[name] += time.perf_counter() - start
+        self.seconds[name] += perf_counter() - start

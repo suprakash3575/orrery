@@ -13,7 +13,7 @@ import pytest
 import torch
 
 from orrery.env_client import REPOSITORY_ROOT
-from orrery.llm import models, sft
+from orrery.llm import models, movematch, sft
 from orrery.llm.adamw import (
     clip_gradients,
     count_updates,
@@ -492,10 +492,34 @@ def test_clipping_uses_the_whole_update_and_reports_original_norm(tiny, cfg, lim
     torch.testing.assert_close(observed, expected, rtol=1e-4, atol=1e-6)
 
 
+@pytest.mark.parametrize(("limit", "operation"), [(1.0, "clip_gradients"), (0.0, "total_grad_norm")])
+def test_optimizer_time_includes_gradient_measurement(tiny, cfg, monkeypatch, limit, operation):
+    # Only the gradient operation advances this clock. Its two seconds
+    # should appear in the optimizer phase even when clipping is disabled.
+    now = 0.0
+    measure = getattr(sft, operation)
+
+    def timed_measure(*args):
+        nonlocal now
+        now += 2.0
+        return measure(*args)
+
+    monkeypatch.setattr("orrery.llm.timers.perf_counter", lambda: now)
+    monkeypatch.setattr(sft, operation, timed_measure)
+    cfg = replace(cfg, max_grad_norm=limit)
+    optimizer = make_optimizer(tiny, cfg)
+    scheduler = make_scheduler(optimizer, cfg, total=2)
+    result = sft.train_update(
+        tiny, optimizer, scheduler, [make_example("ab", "c")], 0, cfg, Timers("cpu", enabled=True), "test"
+    )
+    assert result.seconds["optimizer"] == 2.0
+    assert sum(result.seconds.values()) == 2.0
+
+
 def test_update_times_all_phases_and_resets(tiny, cfg, monkeypatch):
     timer = Timers("cpu", enabled=True)
     readings = iter(range(100))
-    monkeypatch.setattr("orrery.llm.timers.time.perf_counter", lambda: next(readings))
+    monkeypatch.setattr("orrery.llm.timers.perf_counter", lambda: next(readings))
     optimizer = make_optimizer(tiny, cfg)
     scheduler = make_scheduler(optimizer, cfg, total=2)
     update = [make_example("ab", "c")]
@@ -521,7 +545,7 @@ def test_timer_waits_before_each_reading_only_when_enabled(device, monkeypatch):
 
     monkeypatch.setattr(torch.cuda, "synchronize", wait)
     monkeypatch.setattr(torch.mps, "synchronize", wait)
-    monkeypatch.setattr("orrery.llm.timers.time.perf_counter", read)
+    monkeypatch.setattr("orrery.llm.timers.perf_counter", read)
     timer = Timers(device, enabled=False)
     with timer.phase("forward"):
         events.append("work")
@@ -593,9 +617,12 @@ def test_launch_match_rate_is_none_without_launch_turns():
     assert m.launch_match_rate is None
 
 
-def test_move_match_keeps_file_order_and_counts_teacher_launches(monkeypatch):
-    from orrery.llm import movematch
+def test_move_match_rejects_zero_boards_per_call():
+    with pytest.raises(ValueError, match="boards_per_call must be positive"):
+        movematch.move_match(None, None, [make_example("a", "hold")], cap=8, boards_per_call=0)
 
+
+def test_move_match_keeps_file_order_and_counts_teacher_launches(monkeypatch):
     groups = []
 
     def generate(model, tokenizer, boards, cap):

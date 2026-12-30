@@ -141,21 +141,21 @@ def train_update(
     optimizer.zero_grad(set_to_none=True)
     loss = accumulate_gradients(model, batches, cfg, timer).item()
 
-    # Clip once after all batches contribute. Clipping each batch separately
-    # would make the result depend on how we split the update to fit memory.
-    if cfg.max_grad_norm > 0:
-        grad_norm = clip_gradients(model, cfg.max_grad_norm)
-    else:
-        grad_norm = total_grad_norm(model)
-
-    # Even a finite loss can produce an infinite gradient during backward.
-    # Reject either failure before AdamW can store invalid values in the
-    # weights or its running averages. A rejected update uses no schedule step.
-    if not (math.isfinite(loss) and math.isfinite(grad_norm)):
-        optimizer.zero_grad(set_to_none=True)
-        raise FloatingPointError(f"{where}: loss {loss}, gradient norm {grad_norm}")
-
     with timer.phase("optimizer"):
+        # Clip once after all batches contribute. Clipping each batch separately
+        # would make the result depend on how we split the update to fit memory.
+        if cfg.max_grad_norm > 0:
+            grad_norm = clip_gradients(model, cfg.max_grad_norm)
+        else:
+            grad_norm = total_grad_norm(model)
+
+        # Even a finite loss can produce an infinite gradient during backward.
+        # Reject either failure before AdamW can store invalid values in the
+        # weights or its running averages. A rejected update uses no schedule step.
+        if not (math.isfinite(loss) and math.isfinite(grad_norm)):
+            optimizer.zero_grad(set_to_none=True)
+            raise FloatingPointError(f"{where}: loss {loss}, gradient norm {grad_norm}")
+
         optimizer.step()  # Apply all batches' gradients together.
         scheduler.step()  # Advance once per weight change.
         optimizer.zero_grad(set_to_none=True)  # Release the gradients we just used.

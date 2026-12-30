@@ -5,7 +5,6 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from orrery.llm import generate
 from orrery.llm.generate import Answer, generate_moves
 from orrery.llm.models import build_tiny_model
 from orrery.llm.sequence import SEPARATOR
@@ -52,11 +51,9 @@ class ScriptedModel(torch.nn.Module):
         # Recorded, so a test can check exactly what generation sent.
         self.calls.append({"positions": position_ids.tolist(), "mask": attention_mask.tolist()})
         step = 0 if cache is None else cache + 1
-        # Example - torch.zeros(2,1,5)
-        # [
-        # [[0., 0., 0., 0., 1.]],  # Board A predicts end
-        # [[0., 0., 1., 0., 0.]],  # Board B predicts >
-        # ]
+        # Start every score at zero. The loop gives the scripted token
+        # the only score of 1 in its row. For example, CharTokenizer
+        # assigns ">" ID 30, so predicting ">" sets column 30 to 1.
         logits = torch.zeros(input_ids.shape[0], 1, self.vocab)
         for row, script in enumerate(self.scripts):
             last_index = len(script) - 1
@@ -65,6 +62,23 @@ class ScriptedModel(torch.nn.Module):
             logits[row, -1, token_id] = 1.0
         # The "cache" is just the step number: enough to know where it is.
         return SimpleNamespace(logits=logits, cache=step)
+
+
+def test_generation_rejects_zero_cap(char_tokenizer):
+    with pytest.raises(ValueError, match="cap must be positive"):
+        generate_moves(None, char_tokenizer, ["board"], cap=0)
+
+
+def test_generation_skips_model_for_empty_boards(char_tokenizer):
+    model = ScriptedModel([], vocab=len(char_tokenizer))
+    assert generate_moves(model, char_tokenizer, [], cap=1) == []
+    assert not model.calls
+
+
+def test_generation_requires_end_token(char_tokenizer):
+    char_tokenizer.eos_token_id = None
+    with pytest.raises(ValueError, match="tokenizer has no end token"):
+        generate_moves(None, char_tokenizer, ["board"], cap=1)
 
 
 @pytest.mark.parametrize(
@@ -97,13 +111,22 @@ def test_generation_never_writes_unknown_tokens(char_tokenizer):
     assert all(c in char_tokenizer.chars for c in answer.text)
 
 
-def test_generation_refuses_a_board_too_long(char_tokenizer, monkeypatch):
-    monkeypatch.setattr(generate, "TOKEN_LIMIT", 20)
+@pytest.mark.parametrize("prompt_tokens", [24_500, 32_662])
+def test_generation_uses_full_context(char_tokenizer, prompt_tokens):
+    # A 106-token cap takes these prompts to 24,606 and 32,768 tokens.
+    # Both exceed the training limit, and the second fits the context exactly.
+    board = "x" * (prompt_tokens - len(SEPARATOR))
+    model = ScriptedModel([[char_tokenizer.eos_token_id]], vocab=len(char_tokenizer))
+    assert generate_moves(model, char_tokenizer, [board], cap=106) == [Answer("", stopped=True)]
+
+
+def test_generation_refuses_a_board_too_long(char_tokenizer):
+    # 32,663 + 106 exceeds the context by one token.
+    board = "x" * (32_663 - len(SEPARATOR))
     model = ScriptedModel([[0]], vocab=len(char_tokenizer))
-    # "x" * 10 plus the separator is under 20 tokens; plus a cap of 10 is over.
-    assert generate.fits(10, 10)
-    with pytest.raises(ValueError, match="over the 20-token limit"):
-        generate_moves(model, char_tokenizer, ["x" * 10], cap=10)
+    with pytest.raises(ValueError, match="over the 32,768-token limit"):
+        generate_moves(model, char_tokenizer, [board], cap=106)
+    assert not model.calls
 
 
 def test_generation_feeds_positions_in_order(char_tokenizer):
