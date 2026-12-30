@@ -167,8 +167,8 @@ make python-lint RUFF_PATHS="<the commit's .py files, relative to python/>"
 ```
 
 It fixes what ruff can and reports the rest. Don't run it without
-`RUFF_PATHS`: the default is the whole Python project, and it would rewrite
-files the commit doesn't touch.
+`RUFF_PATHS` before a commit. The default includes all Python files changed
+since the branch split from `origin/main`, which can include unrelated edits.
 
 Use `git diff --check` for every change.
 

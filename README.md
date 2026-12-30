@@ -303,10 +303,13 @@ make python-test
 make python-lint-check
 ```
 
-`make python-lint-check` reports lint and formatting problems without editing
-files. It includes local edits to tracked files. Stage new files for Git to
-include them. To fix a specific file, run a command like
-`make python-lint RUFF_PATHS="orrery/llm/adamw.py"`.
+`make python-lint-check` reports problems without editing files.
+`make python-lint` applies Ruff's safe fixes and formats the same files.
+Both select tracked `.py` and `.pyi` files under `python/` changed since
+the branch split from `origin/main`, including local edits. Stage new files
+to include them. Set `LINT_BASE` to compare against a specific commit,
+for example `make python-lint LINT_BASE=HEAD` for uncommitted changes.
+To fix only specific paths, use `make python-lint RUFF_PATHS="orrery/llm/adamw.py"`.
 
 Two longer checks are kept separate:
 
