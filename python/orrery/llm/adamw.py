@@ -147,7 +147,7 @@ def total_grad_norm(model: Qwen3ForCausalLM) -> float:
 
     # We want one number that tells us how large all the gradients are
     # together. This number is called the norm. Even when we leave the
-    # gradients alone, train_update() records it so we can spot large jumps.
+    # gradients alone, train_one_update() records it so we can spot large jumps.
     #
     # Suppose two weights have gradients 3 and -4. The sign tells us
     # direction. For size alone, their individual lengths are 3 and 4.
@@ -173,7 +173,7 @@ def clip_gradients(model: Qwen3ForCausalLM, max_norm: float) -> float:
     # length of 5 so the training log shows how large the gradients got.
     # If the length is already below the limit, we leave them alone.
     #
-    # If the length is infinite or undefined (NaN), let train_update()
+    # If the length is infinite or undefined (NaN), let train_one_update()
     # report which update failed and discard its gradients before AdamW runs.
     return torch.nn.utils.clip_grad_norm_(
         _parameters_with_grad(model), max_norm=max_norm, error_if_nonfinite=False

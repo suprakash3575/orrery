@@ -16,7 +16,7 @@ HOLD = "hold"  # textplay.HoldText in Go
 
 
 @dataclass(frozen=True)
-class MoveMatch:
+class MoveMatchResult:
     """Count each board once, even if its move launches several fleets."""
 
     exact_matches: int  # Complete answers that match the teacher character for character.
@@ -47,7 +47,7 @@ def is_match(answer: Answer, move: str) -> bool:
     return answer.stopped and answer.text == move
 
 
-def count_matches(examples: list[Example], answers: list[Answer]) -> MoveMatch:
+def count_matches(examples: list[Example], answers: list[Answer]) -> MoveMatchResult:
     """Count how often the model copied the teacher's move exactly.
 
     Keep one count for all boards and a second count for just the boards
@@ -57,7 +57,7 @@ def count_matches(examples: list[Example], answers: list[Answer]) -> MoveMatch:
     once. A match requires the model to write the teacher's move exactly,
     including spaces, and finish with the end token.
 
-    The returned MoveMatch keeps both counts and totals. For example, if
+    The returned MoveMatchResult keeps both counts and totals. For example, if
     the teacher plays "hold" and then "2>5 4" and the model finishes both
     moves with "hold", it scores 1 of 2 overall and 0 of 1 on launches.
     If the teacher always holds, launch_match_rate is None.
@@ -78,7 +78,7 @@ def count_matches(examples: list[Example], answers: list[Answer]) -> MoveMatch:
         if example.move != HOLD:
             teacher_launch_moves += 1
             exact_launch_matches += hit
-    return MoveMatch(
+    return MoveMatchResult(
         exact_matches=exact_matches,
         total_moves=len(examples),
         exact_launch_matches=exact_launch_matches,
@@ -88,7 +88,7 @@ def count_matches(examples: list[Example], answers: list[Answer]) -> MoveMatch:
 
 def evaluate_move_match(
     model: Any, tokenizer: Any, examples: list[Example], cap: int, boards_per_call: int
-) -> MoveMatch:
+) -> MoveMatchResult:
     """Measure how often the model writes the teacher's exact move from the board alone.
 
     During validation, generate_moves() sees up to boards_per_call boards
@@ -105,7 +105,7 @@ def evaluate_move_match(
         C       hold      hold     yes
         D       3>7 10    hold     no
 
-    The returned MoveMatch gives an overall_match_rate of 3/4 (75%).
+    The returned MoveMatchResult gives an overall_match_rate of 3/4 (75%).
     The teacher launched on B and D. The model copied only B, so its
     launch_match_rate is 1/2 (50%). This score makes missed launches
     easier to spot when most moves are holds. If the teacher never
