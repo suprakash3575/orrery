@@ -31,9 +31,9 @@ from typing import Any, NamedTuple
 
 from orrery.config import SeedRange, load_run_config
 from orrery.jsonio import write_text_atomic
-from orrery.llm.sequence import PROMPT_VERSION, build_training_sequence
-from orrery.llm.tokenizer import TOKEN_LIMIT, TOKENIZER_REPO, TOKENIZER_REVISION
 from orrery.paths import REPOSITORY_ROOT
+from orrery.sft.sequence import PROMPT_VERSION, build_training_sequence
+from orrery.sft.tokenizer import TOKEN_LIMIT, TOKENIZER_REPO, TOKENIZER_REVISION
 
 # DEFAULT_CONFIG is the run config whose training_seeds and validation_seeds
 # define the splits. The seed ranges are always read from it, never typed in.
@@ -925,7 +925,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     # Imported here so that importing this script (as the tests do) never
     # needs transformers; only a real run loads the real tokenizer.
-    from orrery.llm.tokenizer import load_tokenizer
+    from orrery.sft.tokenizer import load_tokenizer
 
     try:
         report = check_dataset(arguments.run_dir, arguments.split, load_tokenizer(), arguments.config)

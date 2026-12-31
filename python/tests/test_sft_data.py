@@ -1,4 +1,4 @@
-"""Tests for reading a checked SFT split and batching it (orrery/llm/data.py)."""
+"""Tests for reading a checked SFT split and batching it (orrery/sft/data.py)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from orrery.llm.data import (
+from orrery.sft.data import (
     CURRENT_COUNTING,
     Example,
     SplitRefused,
@@ -21,7 +21,7 @@ from orrery.llm.data import (
     make_batch,
     read_checked_split,
 )
-from orrery.llm.sequence import SEPARATOR
+from orrery.sft.sequence import SEPARATOR
 from scripts import sft_batches
 
 # PAD_ID is the padding token's ID in these tests. It is 0, the stub

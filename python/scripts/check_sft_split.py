@@ -36,8 +36,8 @@ from orrery.jsonio import read_json_object
 
 # The values the dataset check counts tokens with today. Importing these
 # modules does not load transformers: only load_tokenizer() does.
-from orrery.llm.sequence import PROMPT_VERSION
-from orrery.llm.tokenizer import TOKEN_LIMIT, TOKENIZER_REPO, TOKENIZER_REVISION
+from orrery.sft.sequence import PROMPT_VERSION
+from orrery.sft.tokenizer import TOKEN_LIMIT, TOKENIZER_REPO, TOKENIZER_REVISION
 
 # Shared with the dataset check, so both read the same config and splits, and
 # accept exactly the same run files. Importing it does not load transformers:

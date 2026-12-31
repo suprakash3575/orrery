@@ -1,10 +1,10 @@
-"""Tests for the prompt-v1 training sequence (orrery/llm/sequence.py)."""
+"""Tests for the prompt-v1 training sequence (orrery/sft/sequence.py)."""
 
 from __future__ import annotations
 
 import pytest
 
-from orrery.llm.sequence import SEPARATOR, build_prompt_ids, build_training_sequence
+from orrery.sft.sequence import SEPARATOR, build_prompt_ids, build_training_sequence
 
 # A small board in board-text-v1. Its content does not matter to these tests,
 # only that it is ordinary multi-line text ending at its last visible

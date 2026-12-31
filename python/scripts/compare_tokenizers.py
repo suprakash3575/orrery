@@ -1,13 +1,13 @@
 """Check that the larger Qwen3 models' tokenizers turn dataset examples into the same tokens.
 
 The dataset check counts tokens with one tokenizer only: the pinned
-Qwen3-0.6B-Base one (orrery.llm.tokenizer). The trainer also trains
+Qwen3-0.6B-Base one (orrery.sft.tokenizer). The trainer also trains
 Qwen3-1.7B-Base and Qwen3-4B-Base, and each of those loads its own tokenizer. The token
 counts, and the token limit they were checked against, hold for those models
 only if their tokenizers turn the same text into exactly the same tokens.
 
 For every example in the given run directories, this script builds the
-training sequence (orrery.llm.sequence) with each tokenizer, and compares it
+training sequence (orrery.sft.sequence) with each tokenizer, and compares it
 with the one the 0.6B tokenizer builds:
 - the token IDs, one by one, not just how many there are;
 - where the answer starts (first_answer_token);
@@ -31,9 +31,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from orrery.llm.models import Models
-from orrery.llm.sequence import TrainingSequence, build_training_sequence
-from orrery.llm.tokenizer import TOKENIZER_REPO, TOKENIZER_REVISION
+from orrery.sft.models import Models
+from orrery.sft.sequence import TrainingSequence, build_training_sequence
+from orrery.sft.tokenizer import TOKENIZER_REPO, TOKENIZER_REVISION
 
 # EXAMPLES_FILE is the file opponentcheck -dataset writes in each run
 # directory, one example per line.
@@ -223,7 +223,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # needs transformers; only a real run downloads the tokenizers.
     from transformers import AutoTokenizer
 
-    from orrery.llm.tokenizer import load_tokenizer
+    from orrery.sft.tokenizer import load_tokenizer
 
     # The reference: the tokenizer the dataset check counted with. Its
     # sequences are built once and compared with each other tokenizer's.

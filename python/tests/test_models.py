@@ -1,4 +1,4 @@
-"""Tests for the model pins (orrery/llm/models.py)."""
+"""Tests for the model pins (orrery/sft/models.py)."""
 
 from __future__ import annotations
 
@@ -6,8 +6,8 @@ import re
 
 import pytest
 
-from orrery.llm.models import ModelPin, Models, _index_by_label
-from orrery.llm.tokenizer import TOKENIZER_REPO, TOKENIZER_REVISION
+from orrery.sft.models import ModelPin, Models, _index_by_label
+from orrery.sft.tokenizer import TOKENIZER_REPO, TOKENIZER_REVISION
 
 # A full commit ID: exactly 40 lowercase hexadecimal characters. A branch name
 # such as "main", or a shortened ID such as "ea980cb", doesn't match.

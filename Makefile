@@ -43,7 +43,7 @@ SFT_OUT ?= $(SFT_DATASET)/reports/$(SPLIT)
 SFT_RUN_DIRS = $(sort $(abspath $(wildcard $(RUNS))))
 
 # Override the changed files for python-lint with paths relative to python/,
-# e.g. RUFF_PATHS="orrery/llm/models.py tests/test_models.py".
+# e.g. RUFF_PATHS="orrery/sft/models.py tests/test_models.py".
 RUFF_PATHS ?=
 
 .PHONY: help sim arena arena-help arena-linux env smoke train train-4p random-baseline diagnose control-center exp-preflight exp-smoke exp-smoke-gpu exp-run exp-status exp-analyze botcheck sft-check sft-train python-test python-lint python-lint-check format-check build vet test race check

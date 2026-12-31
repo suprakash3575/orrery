@@ -5,9 +5,9 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from orrery.llm.generate import Answer, generate_moves
-from orrery.llm.models import build_tiny_model
-from orrery.llm.sequence import SEPARATOR
+from orrery.sft.generate import Answer, generate_moves
+from orrery.sft.models import build_tiny_model
+from orrery.sft.sequence import SEPARATOR
 
 
 class CharTokenizer:
