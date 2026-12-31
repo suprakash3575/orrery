@@ -18,8 +18,8 @@ import pytest
 import torch
 
 from orrery.env_client import REPOSITORY_ROOT
-from orrery.llm import models, movematch, train, validation
-from orrery.llm.adamw import (
+from orrery.sft import models, movematch, train, validation
+from orrery.sft.adamw import (
     clip_gradients,
     count_updates,
     lr_factor,
@@ -27,19 +27,19 @@ from orrery.llm.adamw import (
     make_scheduler,
     total_grad_norm,
 )
-from orrery.llm.data import CURRENT_COUNTING, Example, make_batch
-from orrery.llm.generate import Answer
-from orrery.llm.loss import answer_logits, graded_tokens_count, summed_answer_loss
-from orrery.llm.models import Models, build_tiny_model, load_for_training
-from orrery.llm.movematch import count_matches, is_match
-from orrery.llm.runs import runner
-from orrery.llm.runs.run_result_writer import RunResultWriter
-from orrery.llm.sequence import build_training_sequence
-from orrery.llm.sft import seed_everything
-from orrery.llm.sft_config import load_config, parse_config
-from orrery.llm.tensors import to_tensors
-from orrery.llm.timers import Timers
-from orrery.llm.tokenizer import CONTEXT_TOKENS
+from orrery.sft.data import CURRENT_COUNTING, Example, make_batch
+from orrery.sft.generate import Answer
+from orrery.sft.loss import answer_logits, graded_tokens_count, summed_answer_loss
+from orrery.sft.models import Models, build_tiny_model, load_for_training
+from orrery.sft.movematch import count_matches, is_match
+from orrery.sft.runs import runner
+from orrery.sft.runs.run_result_writer import RunResultWriter
+from orrery.sft.sequence import build_training_sequence
+from orrery.sft.sft import seed_everything
+from orrery.sft.sft_config import load_config, parse_config
+from orrery.sft.tensors import to_tensors
+from orrery.sft.timers import Timers
+from orrery.sft.tokenizer import CONTEXT_TOKENS
 from scripts import train_sft
 
 if TYPE_CHECKING:
@@ -520,7 +520,7 @@ def test_optimizer_time_includes_gradient_measurement(tiny, cfg, monkeypatch, li
         now += 2.0
         return measure(*args)
 
-    monkeypatch.setattr("orrery.llm.timers.perf_counter", lambda: now)
+    monkeypatch.setattr("orrery.sft.timers.perf_counter", lambda: now)
     monkeypatch.setattr(train, operation, timed_measure)
     cfg = replace(cfg, max_grad_norm=limit)
     optimizer = make_optimizer(tiny, cfg)
@@ -535,7 +535,7 @@ def test_optimizer_time_includes_gradient_measurement(tiny, cfg, monkeypatch, li
 def test_update_times_all_phases_and_resets(tiny, cfg, monkeypatch):
     timer = Timers("cpu", enabled=True)
     readings = iter(range(100))
-    monkeypatch.setattr("orrery.llm.timers.perf_counter", lambda: next(readings))
+    monkeypatch.setattr("orrery.sft.timers.perf_counter", lambda: next(readings))
     optimizer = make_optimizer(tiny, cfg)
     scheduler = make_scheduler(optimizer, cfg, total=2)
     update = [make_example("ab", "c")]
@@ -561,7 +561,7 @@ def test_timer_waits_before_each_reading_only_when_enabled(device, monkeypatch):
 
     monkeypatch.setattr(torch.cuda, "synchronize", wait)
     monkeypatch.setattr(torch.mps, "synchronize", wait)
-    monkeypatch.setattr("orrery.llm.timers.perf_counter", read)
+    monkeypatch.setattr("orrery.sft.timers.perf_counter", read)
     timer = Timers(device, enabled=False)
     with timer.phase("forward"):
         events.append("work")
@@ -1038,7 +1038,7 @@ def read_rows(path):
 
 
 def test_runner_records_a_partial_final_epoch_and_protects_results(runner_config, tmp_path, capsys, caplog):
-    caplog.set_level(logging.INFO, logger="orrery.llm")
+    caplog.set_level(logging.INFO, logger="orrery.sft")
     path = runner_config()
     args = ["--config", str(path)]
     assert train_sft.main(args) == 0

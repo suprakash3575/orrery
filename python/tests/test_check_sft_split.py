@@ -34,9 +34,9 @@ from typing import Any
 
 import pytest
 
-from orrery.llm.sequence import PROMPT_VERSION
-from orrery.llm.tokenizer import TOKEN_LIMIT, TOKENIZER_REPO, TOKENIZER_REVISION
 from orrery.paths import REPOSITORY_ROOT
+from orrery.sft.sequence import PROMPT_VERSION
+from orrery.sft.tokenizer import TOKEN_LIMIT, TOKENIZER_REPO, TOKENIZER_REVISION
 from scripts.check_sft_dataset import (
     BOARD_FORMAT,
     DEFAULT_CONFIG,

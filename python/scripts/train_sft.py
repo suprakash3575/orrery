@@ -6,9 +6,9 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from orrery.llm.data import SplitRefused
-from orrery.llm.runs.runner import run
-from orrery.llm.sft_config import load_config
+from orrery.sft.data import SplitRefused
+from orrery.sft.runs.runner import run
+from orrery.sft.sft_config import load_config
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -39,5 +39,5 @@ def main(argv: Sequence[str] | None = None) -> int:
 if __name__ == "__main__":
     # Stream progress to stderr as it happens. Keep stdout for the final result.
     logging.basicConfig(format="%(message)s")
-    logging.getLogger("orrery.llm").setLevel(logging.INFO)
+    logging.getLogger("orrery.sft").setLevel(logging.INFO)
     sys.exit(main())

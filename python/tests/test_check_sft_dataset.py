@@ -16,8 +16,8 @@ from typing import Any
 
 import pytest
 
-from orrery.llm.sequence import SEPARATOR
-from orrery.llm.tokenizer import TOKEN_LIMIT
+from orrery.sft.sequence import SEPARATOR
+from orrery.sft.tokenizer import TOKEN_LIMIT
 from scripts.check_sft_dataset import (
     BOARD_FORMAT,
     DEFAULT_CONFIG,
