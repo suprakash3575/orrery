@@ -330,11 +330,17 @@ are resolved from the configuration file's directory.
 | `updates.csv` | Loss, learning rate, gradient size and token counts for each weight update. |
 | `timings.csv` | Time spent in each part of an update. With timers off, only the header is written. |
 | `epochs.csv` | Training speed and validation scores for each pass through the data, including a partial final pass. Epoch 0 is the score before training. |
-| `best.json` | The best trained epoch so far and its validation scores. Epoch 0 is never chosen. |
+| `best.json` | The best trained epoch so far, its validation scores and the folder holding its weights. Epoch 0 is never chosen. |
+| `weights/epoch-N/` | The best epoch's weights and model settings. |
 
 The highest fraction of exact moves wins. Lower validation loss breaks a
-tie, followed by the earlier epoch. The trainer saves measurements only.
-It does not save a copy of the trained weights.
+tie, followed by the earlier epoch.
+
+Only the best epoch's weights are kept. When a later epoch takes the lead,
+its weights are saved before the earlier ones are deleted, so leave disk
+space for two copies. For the 0.6B model that is about 2 × 2.4 = 4.8 GB.
+The weights are enough to play or test the model, but a stopped run can't
+be resumed from them.
 
 ## Run the checks
 

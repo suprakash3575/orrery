@@ -1,8 +1,9 @@
-"""Keep one training run's settings, progress and best score together."""
+"""Keep one training run's settings, progress, best score and best weights together."""
 
 from __future__ import annotations
 
 import csv
+import shutil
 from contextlib import ExitStack, suppress
 from dataclasses import asdict
 from pathlib import Path
@@ -14,6 +15,8 @@ from orrery.jsonio import write_json_atomic
 from ..timers import Timers
 
 if TYPE_CHECKING:
+    from transformers import Qwen3ForCausalLM
+
     from ..movematch import MoveMatchResult
     from ..train import UpdateResult
     from ..validation import EpochResult
@@ -152,13 +155,48 @@ class RunResultWriter:
     def write_manifest(self, manifest: dict[str, object]) -> None:
         write_json_atomic(self.out_dir / "manifest.json", manifest)
 
-    def write_best_epoch(self, best: EpochResult) -> None:
+    def save_weights(self, epoch: int, model: Qwen3ForCausalLM) -> Path:
+        """Save the model's weights and settings, and return their folder.
+
+        This is enough to play or test the model. AdamW's running averages
+        are left out, so a stopped run can't be resumed from this folder.
+        """
+        folder = self.out_dir / "weights" / f"epoch-{epoch}"
+
+        # The 0.6B model takes about 2.4 GB, and the run could stop halfway
+        # through writing it. Write under a temporary name, then rename once
+        # every file is written. A stopped save leaves only "epoch-2.partial",
+        # so a folder called "epoch-2" always has all its files.
+        partial = folder.with_name(f"{folder.name}.partial")
+        partial.mkdir(parents=True)
+        model.save_pretrained(partial)
+        partial.rename(folder)
+        return folder
+
+    def write_best_epoch(self, best: EpochResult, model: Qwen3ForCausalLM) -> None:
+        """Save the new best epoch's weights and scores, then drop the previous best.
+
+        Call this only when the epoch that just finished is the best so far,
+        because model must still hold that epoch's weights.
+
+        The order keeps best.json pointing at a complete model even if the
+        run stops partway. When epoch 2 beats epoch 1:
+            1. Save weights/epoch-2.      best.json still names epoch 1.
+            2. Replace best.json.         It now names epoch 2.
+            3. Delete weights/epoch-1.    Nothing names it any more.
+        The disk needs room for two copies between steps 1 and 3.
+        """
+        folder = self.save_weights(best.epoch, model)
+
         # Replace the whole record together so readers never see half a score.
         matches = best.move_match_results
         write_json_atomic(
             self.out_dir / "best.json",
             {
                 "epoch": best.epoch,
+                # Relative to this file's folder, for example "weights/epoch-2",
+                # so it still works after the run is copied to another machine.
+                "weights": folder.relative_to(self.out_dir).as_posix(),
                 "validation_loss": best.validation_loss,
                 **asdict(matches),
                 # Use the same names as the columns in epochs.csv, so a script
@@ -170,3 +208,8 @@ class RunResultWriter:
                 "teacher_launch_move_match_rate": matches.launch_match_rate,
             },
         )
+
+        for old in folder.parent.iterdir():
+            # Skip plain files, such as the .DS_Store that macOS adds.
+            if old.is_dir() and old != folder:
+                shutil.rmtree(old)

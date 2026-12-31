@@ -1,0 +1,30 @@
+# Run 1: train every weight of Qwen3-0.6B-Base on the teacher's moves.
+# Every field is explained on RunConfig in python/orrery/sft/sft_config.py.
+# Paths are read from this file's folder. Run run-1-trial.toml first.
+model = "0.6b"
+train_report = "../../runs/datasets/teacher-v1/reports/train/split-report.json"
+validation_report = "../../runs/datasets/teacher-v1/reports/validation/split-report.json"
+seed = 1
+window = 1000
+# Lower this if the GPU runs out of memory, but not below 4,911 tokens, the
+# longest training example.
+token_budget = 16384
+tokens_per_update = 50000
+epochs = 3
+# A starting value, not yet tuned.
+learning_rate = 2e-5
+# About 5% of the run's 789 updates.
+warmup_updates = 40
+weight_decay = 0.0
+max_grad_norm = 1.0
+method = "full"
+precision = "bf16"
+device = "cuda"
+answer_cap = 106
+eval_boards_per_call = 8
+# Timing waits for the GPU after each phase, which slows the run.
+timers = false
+out_dir = "../../runs/sft/run-1"
+# No limits: train on every example and validate on every board.
+max_updates = 0
+validation_limit = 0

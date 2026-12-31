@@ -28,7 +28,7 @@ from orrery.sft.adamw import (
     total_grad_norm,
 )
 from orrery.sft.data import CURRENT_COUNTING, Example, make_batch
-from orrery.sft.generate import Answer
+from orrery.sft.generate import Answer, generate_moves
 from orrery.sft.loss import answer_logits, graded_tokens_count, summed_answer_loss
 from orrery.sft.models import Models, build_tiny_model, load_for_training
 from orrery.sft.movematch import count_matches, is_match
@@ -69,6 +69,19 @@ def test_tiny_config_loads():
     assert cfg.validation_report == (reports / "validation" / "split-report.json").resolve()
     # Read from the config's folder, not from wherever the tests run.
     assert cfg.out_dir == (REPOSITORY_ROOT / "runs" / "sft" / "tiny-001").resolve()
+
+
+def test_trial_differs_from_run_1_only_in_its_limits():
+    # The trial is only useful if it tests run 1's real settings. For example,
+    # a smaller token_budget here could hide that run 1 runs out of memory.
+    # parse_config, unlike load_config, works on a machine without CUDA.
+    run_path = TINY_CONFIG.with_name("run-1.toml")
+    trial_path = TINY_CONFIG.with_name("run-1-trial.toml")
+    run = parse_config(run_path.read_bytes(), run_path)
+    trial = parse_config(trial_path.read_bytes(), trial_path)
+
+    changed = {name for name, value in vars(run).items() if getattr(trial, name) != value}
+    assert changed == {"warmup_updates", "timers", "out_dir", "max_updates", "validation_limit"}
 
 
 @pytest.mark.parametrize("seed", [-(2**63), 2**64 - 1])
@@ -1053,7 +1066,7 @@ def test_runner_records_a_partial_final_epoch_and_protects_results(runner_config
     assert "Epoch 2/2 | Validation loss" in caplog.text
     assert "Generated validation moves for 1/1 boards" in caplog.messages
     output = tmp_path / "tiny"
-    files = {p.name: p.read_bytes() for p in output.iterdir()}
+    files = {p.name: p.read_bytes() for p in output.iterdir() if p.is_file()}
     assert set(files) == {
         "updates.csv",
         "timings.csv",
@@ -1101,7 +1114,7 @@ def test_runner_records_a_partial_final_epoch_and_protects_results(runner_config
 
     assert train_sft.main(args) == 1
     assert str(output) in capsys.readouterr().err
-    assert files == {p.name: p.read_bytes() for p in output.iterdir()}
+    assert files == {p.name: p.read_bytes() for p in output.iterdir() if p.is_file()}
 
 
 @pytest.mark.parametrize("missing", ["git", "checkout"])
@@ -1224,6 +1237,84 @@ def test_failed_run_keeps_its_best_epoch_but_is_marked_failed(runner_config, mon
     assert json.loads((cfg.out_dir / "best.json").read_text())["epoch"] == 1
     status = json.loads((cfg.out_dir / "status.json").read_text())
     assert status == {"state": "failed", "error": "FloatingPointError: bad loss"}
+
+
+def make_match_result(hits):
+    """A validation score of hits out of 4 boards, none of them launches."""
+    return movematch.MoveMatchResult(
+        matched_moves=hits, total_moves=4, matched_teacher_launch_moves=0, teacher_launch_moves=0
+    )
+
+
+@pytest.mark.parametrize(("hits", "expected"), [((3, 1), 1), ((1, 3), 2)])
+def test_runner_keeps_only_the_best_epochs_weights(runner_config, monkeypatch, hits, expected):
+    cfg, raw = load_config(runner_config(max_updates=0))
+    seen = {}
+
+    def evaluate(model, tokenizer, data, *, where):
+        # Copy the weights now, because later updates change them in place.
+        seen[where] = {name: value.clone() for name, value in model.state_dict().items()}
+        scores = {"before training": 0, "epoch 1": hits[0], "epoch 2": hits[1]}
+        return 0.5, make_match_result(scores[where])
+
+    monkeypatch.setattr(runner, "evaluate", evaluate)
+    assert runner.run(cfg, raw).epoch == expected
+
+    # The losing epoch's folder must be gone, or never have been written.
+    assert [p.name for p in (cfg.out_dir / "weights").iterdir()] == [f"epoch-{expected}"]
+    best = json.loads((cfg.out_dir / "best.json").read_text())
+    assert best["weights"] == f"weights/epoch-{expected}"
+
+    # Compare the numbers too: a folder with the right name could still hold
+    # the other epoch's weights.
+    saved = models.load_trained_model(cfg.out_dir / best["weights"], "cpu").state_dict()
+    other = seen[f"epoch {3 - expected}"]
+    assert saved.keys() == seen[f"epoch {expected}"].keys()
+    assert all(torch.equal(saved[name], value) for name, value in seen[f"epoch {expected}"].items())
+    assert any(not torch.equal(saved[name], value) for name, value in other.items())
+
+
+def test_failed_save_keeps_the_previous_best_weights(runner_config, monkeypatch):
+    from transformers import Qwen3ForCausalLM
+
+    cfg, raw = load_config(runner_config(max_updates=0))
+    scores = {"before training": 0, "epoch 1": 1, "epoch 2": 3}
+    monkeypatch.setattr(runner, "evaluate", lambda *args, where: (0.5, make_match_result(scores[where])))
+    original = Qwen3ForCausalLM.save_pretrained
+
+    def fill_the_disk_in_epoch_2(model, folder):
+        original(model, folder)
+        if folder.name.startswith("epoch-2"):
+            raise OSError("disk full")
+
+    monkeypatch.setattr(Qwen3ForCausalLM, "save_pretrained", fill_the_disk_in_epoch_2)
+    with pytest.raises(OSError, match="disk full"):
+        runner.run(cfg, raw)
+
+    # Epoch 2 scored higher, but best.json must keep naming weights that exist.
+    best = json.loads((cfg.out_dir / "best.json").read_text())
+    assert best["epoch"] == 1
+    models.load_trained_model(cfg.out_dir / best["weights"], "cpu")
+    assert not (cfg.out_dir / "weights" / "epoch-2").exists()
+
+
+def test_reloaded_model_writes_the_same_moves(tiny, tmp_path):
+    boards = ["planet 3 mine 20", "planet 7 enemy 4 ships"]
+    tokenizer = AsciiTokenizer()
+    with RunResultWriter(tmp_path / "run", timers=False) as writer:
+        folder = writer.save_weights(1, tiny)
+    loaded = models.load_trained_model(folder, "cpu")
+
+    assert not loaded.training
+    assert {value.dtype for value in loaded.state_dict().values()} == {torch.float32}
+    tiny.eval()
+    before = generate_moves(tiny, tokenizer, boards, cap=12)
+    assert generate_moves(loaded, tokenizer, boards, cap=12) == before
+
+
+def test_loading_names_the_missing_folder(tmp_path):
+    with pytest.raises(FileNotFoundError, match="no saved weights at .*epoch-9"):
+        models.load_trained_model(tmp_path / "epoch-9", "cpu")
 
 
 def test_broken_validation_stops_the_run_before_training(runner_config, tmp_path, monkeypatch):

@@ -396,7 +396,10 @@ def train(prepared: PreparedRun) -> EpochResult:
             results.append(current)
             best = best_epoch(results)
             writer.write_epoch(current)
-            writer.write_best_epoch(best)
+            # The model holds this epoch's weights. Save them only if this epoch
+            # leads, or a worse epoch would replace the best weights.
+            if best.epoch == epoch:
+                writer.write_best_epoch(best, model)
             logger.info(
                 "Epoch %d/%d | Validation loss %.4f | Matched %d/%d moves | Best epoch %d",
                 epoch,

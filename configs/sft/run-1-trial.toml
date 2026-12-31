@@ -1,0 +1,28 @@
+# A short trial of run-1.toml on the GPU: 20 updates, then a small validation.
+# It shows whether the model loads, fits in memory and starts to learn before
+# we pay for the full run. Only warmup_updates, timers, out_dir, max_updates
+# and validation_limit differ from run-1.toml, and a test checks that. If you
+# change any other setting here, change it there too.
+model = "0.6b"
+train_report = "../../runs/datasets/teacher-v1/reports/train/split-report.json"
+validation_report = "../../runs/datasets/teacher-v1/reports/validation/split-report.json"
+seed = 1
+window = 1000
+token_budget = 16384
+tokens_per_update = 50000
+epochs = 3
+learning_rate = 2e-5
+# Run 1's 40 would be longer than the whole trial.
+warmup_updates = 2
+weight_decay = 0.0
+max_grad_norm = 1.0
+method = "full"
+precision = "bf16"
+device = "cuda"
+answer_cap = 106
+eval_boards_per_call = 8
+# Show where the time goes.
+timers = true
+out_dir = "../../runs/sft/run-1-trial"
+max_updates = 20
+validation_limit = 64
