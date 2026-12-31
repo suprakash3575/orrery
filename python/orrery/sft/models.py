@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .tokenizer import TOKENIZER_REPO, TOKENIZER_REVISION
@@ -149,6 +150,29 @@ def load_model(pin: ModelPin, dtype: torch.dtype) -> Qwen3ForCausalLM:
     # The answer-only forward pass calls Qwen3's body and output layer separately.
     if not isinstance(model, Qwen3ForCausalLM):
         raise TypeError(f"{pin.repo} loaded {type(model).__name__}, expected Qwen3ForCausalLM")
+    return model
+
+
+def load_trained_model(folder: Path, device: str) -> Qwen3ForCausalLM:
+    """Load the weights a training run saved, ready to play.
+
+    folder is the one best.json names, such as runs/sft/tiny-001/weights/epoch-1.
+    """
+
+    # Without this check, a mistyped path could be taken for the name of a
+    # model on the Hugging Face Hub, which gives a confusing error.
+    if not folder.is_dir():
+        raise FileNotFoundError(f"no saved weights at {folder}")
+
+    import torch
+    from transformers import Qwen3ForCausalLM
+
+    # Keep the 32-bit weights used in training. Validation scored the model
+    # with them, so playing should start from the same numbers. If the run
+    # used bf16, generate inside sft.autocast() too, as validation does.
+    model = Qwen3ForCausalLM.from_pretrained(folder, dtype=torch.float32, local_files_only=True)
+    model.to(device)
+    model.eval()  # Turn off training-only behaviour such as dropout.
     return model
 
 
